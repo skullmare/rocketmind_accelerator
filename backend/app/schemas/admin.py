@@ -1,0 +1,256 @@
+"""DTO административной панели: агенты, инструменты, модели, знания."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from app.db.models.enums import AgentCategory
+from app.schemas.common import APIModel
+
+# --- Модели -----------------------------------------------------------------
+
+
+class AIModelIn(BaseModel):
+    provider: str = Field(default="openrouter", max_length=64)
+    model_key: str = Field(min_length=1, max_length=200)
+    display_name: str = Field(min_length=1, max_length=200)
+    description: str | None = None
+    input_price_per_1m: float = Field(default=0.0, ge=0)
+    output_price_per_1m: float = Field(default=0.0, ge=0)
+    context_window: int = Field(default=128_000, gt=0)
+    max_output_tokens: int = Field(default=8192, gt=0)
+    supports_tools: bool = True
+    supports_json_mode: bool = True
+    is_active: bool = True
+    is_default: bool = False
+
+
+class AIModelOut(APIModel):
+    id: uuid.UUID
+    provider: str
+    model_key: str
+    display_name: str
+    description: str | None = None
+    input_price_per_1m: float
+    output_price_per_1m: float
+    context_window: int
+    max_output_tokens: int
+    supports_tools: bool
+    is_active: bool
+    is_default: bool
+
+
+# --- Инструменты ------------------------------------------------------------
+
+
+class ToolIn(BaseModel):
+    key: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9_]+$")
+    name: str = Field(min_length=1, max_length=200)
+    description: str = Field(min_length=1, max_length=2000)
+    implementation: str = Field(min_length=1, max_length=64)
+    config: dict[str, Any] = Field(default_factory=dict)
+    is_active: bool = True
+    timeout_seconds: int = Field(default=60, ge=1, le=600)
+    max_calls_per_run: int = Field(default=10, ge=1, le=100)
+    cost_per_call_usd: float = Field(default=0.0, ge=0)
+
+
+class ToolUpdateIn(BaseModel):
+    name: str | None = Field(default=None, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    config: dict[str, Any] | None = None
+    is_active: bool | None = None
+    timeout_seconds: int | None = Field(default=None, ge=1, le=600)
+    max_calls_per_run: int | None = Field(default=None, ge=1, le=100)
+    cost_per_call_usd: float | None = Field(default=None, ge=0)
+
+
+class ToolOut(APIModel):
+    id: uuid.UUID
+    key: str
+    name: str
+    description: str
+    implementation: str
+    config: dict[str, Any]
+    is_active: bool
+    timeout_seconds: int
+    max_calls_per_run: int
+    cost_per_call_usd: float
+
+
+# --- Агенты -----------------------------------------------------------------
+
+
+class AgentIn(BaseModel):
+    key: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9_]+$")
+    name: str = Field(min_length=1, max_length=200)
+    description: str = Field(min_length=1, max_length=2000)
+    category: AgentCategory = AgentCategory.strategy
+    system_prompt: str = Field(min_length=10, max_length=40_000)
+    capabilities: list[str] = Field(default_factory=list, max_length=20)
+    output_contract: dict[str, Any] = Field(default_factory=dict)
+    avatar_url: str | None = Field(default=None, max_length=1024)
+    avatar_thinking_url: str | None = Field(default=None, max_length=1024)
+    accent_color: str | None = Field(default=None, max_length=16)
+    model_id: uuid.UUID | None = None
+    temperature: float = Field(default=0.4, ge=0, le=2)
+    max_output_tokens: int = Field(default=4096, gt=0, le=64_000)
+    max_tool_iterations: int = Field(default=4, ge=1, le=12)
+    timeout_seconds: int = Field(default=300, ge=30, le=1800)
+    is_active: bool = True
+    access: dict[str, Any] = Field(default_factory=dict)
+    behavior: dict[str, Any] = Field(default_factory=dict)
+    sort_order: int = 100
+
+
+class AgentUpdateIn(BaseModel):
+    """Обновление агента. Ключ агента менять нельзя: на него ссылаются планы и история."""
+
+    name: str | None = Field(default=None, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    category: AgentCategory | None = None
+    system_prompt: str | None = Field(default=None, max_length=40_000)
+    capabilities: list[str] | None = Field(default=None, max_length=20)
+    output_contract: dict[str, Any] | None = None
+    avatar_url: str | None = Field(default=None, max_length=1024)
+    avatar_thinking_url: str | None = Field(default=None, max_length=1024)
+    accent_color: str | None = Field(default=None, max_length=16)
+    model_id: uuid.UUID | None = None
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    max_output_tokens: int | None = Field(default=None, gt=0, le=64_000)
+    max_tool_iterations: int | None = Field(default=None, ge=1, le=12)
+    timeout_seconds: int | None = Field(default=None, ge=30, le=1800)
+    is_active: bool | None = None
+    access: dict[str, Any] | None = None
+    behavior: dict[str, Any] | None = None
+    sort_order: int | None = None
+
+
+class AgentOut(APIModel):
+    id: uuid.UUID
+    key: str
+    name: str
+    description: str
+    category: str
+    system_prompt: str
+    capabilities: list[Any]
+    output_contract: dict[str, Any]
+    avatar_url: str | None = None
+    avatar_thinking_url: str | None = None
+    accent_color: str | None = None
+    model_id: uuid.UUID | None = None
+    temperature: float
+    max_output_tokens: int
+    max_tool_iterations: int
+    timeout_seconds: int
+    is_system: bool
+    is_active: bool
+    access: dict[str, Any]
+    behavior: dict[str, Any]
+    sort_order: int
+    updated_at: datetime
+
+
+class AgentPublicOut(APIModel):
+    """Витрина агента для пользователей: без системного промпта."""
+
+    key: str
+    name: str
+    description: str
+    category: str
+    capabilities: list[Any]
+    avatar_url: str | None = None
+    avatar_thinking_url: str | None = None
+    accent_color: str | None = None
+    is_active: bool
+
+
+class AgentToolsIn(BaseModel):
+    tool_ids: list[uuid.UUID] = Field(default_factory=list, max_length=30)
+
+
+class AgentKnowledgeIn(BaseModel):
+    knowledge_base_ids: list[uuid.UUID] = Field(default_factory=list, max_length=30)
+
+
+# --- Знания -----------------------------------------------------------------
+
+
+class KnowledgeBaseIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    slug: str = Field(min_length=1, max_length=120, pattern=r"^[a-z0-9_\-]+$")
+    description: str | None = Field(default=None, max_length=2000)
+    #: Пусто = глобальная база знаний платформы.
+    company_id: uuid.UUID | None = None
+    chunk_size: int = Field(default=1000, ge=200, le=4000)
+    chunk_overlap: int = Field(default=150, ge=0, le=1000)
+    is_active: bool = True
+
+
+class KnowledgeBaseOut(APIModel):
+    id: uuid.UUID
+    company_id: uuid.UUID | None = None
+    slug: str
+    name: str
+    description: str | None = None
+    embedding_model: str
+    chunk_size: int
+    chunk_overlap: int
+    is_active: bool
+    document_count: int
+    created_at: datetime
+
+
+class DocumentOut(APIModel):
+    id: uuid.UUID
+    knowledge_base_id: uuid.UUID
+    title: str
+    source_type: str
+    status: str
+    error_message: str | None = None
+    chunk_count: int
+    token_count: int
+    created_at: datetime
+
+
+# --- Секреты и статистика ---------------------------------------------------
+
+
+class SecretIn(BaseModel):
+    key: str = Field(min_length=1, max_length=120)
+    value: str = Field(min_length=1, max_length=4000)
+    description: str | None = Field(default=None, max_length=500)
+
+
+class SecretOut(BaseModel):
+    key: str
+    description: str | None = None
+    hint: str | None = None
+    is_active: bool
+    updated_at: datetime
+
+
+class AuditLogOut(APIModel):
+    id: uuid.UUID
+    action: str
+    actor_user_id: uuid.UUID | None = None
+    company_id: uuid.UUID | None = None
+    target_type: str | None = None
+    target_id: str | None = None
+    ip_address: str | None = None
+    payload: dict[str, Any]
+    created_at: datetime
+
+
+class PlatformStatsOut(BaseModel):
+    users: int
+    companies: int
+    projects: int
+    runs_last_30d: int
+    cost_last_30d_usd: float
+    active_agents: int
+    active_tools: int

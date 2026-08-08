@@ -1,0 +1,106 @@
+"""Перечисления доменной модели.
+
+Хранятся в БД как строки (`VARCHAR`), а не как нативные PostgreSQL enum:
+добавление значения не требует миграции типа и блокировки таблицы.
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+
+
+class CompanyRole(StrEnum):
+    """Роль пользователя внутри компании (RBAC уровня компании)."""
+
+    owner = "owner"
+    admin = "admin"
+    member = "member"
+    viewer = "viewer"
+
+
+ROLE_ORDER: dict[CompanyRole, int] = {
+    CompanyRole.viewer: 0,
+    CompanyRole.member: 1,
+    CompanyRole.admin: 2,
+    CompanyRole.owner: 3,
+}
+
+
+class OtpPurpose(StrEnum):
+    login = "login"
+    signup = "signup"
+
+
+class ProjectStatus(StrEnum):
+    active = "active"
+    archived = "archived"
+
+
+class RunStatus(StrEnum):
+    queued = "queued"
+    planning = "planning"
+    running = "running"
+    synthesizing = "synthesizing"
+    completed = "completed"
+    failed = "failed"
+    cancelled = "cancelled"
+    timed_out = "timed_out"
+
+
+TERMINAL_RUN_STATUSES = {
+    RunStatus.completed,
+    RunStatus.failed,
+    RunStatus.cancelled,
+    RunStatus.timed_out,
+}
+
+
+class StepStatus(StrEnum):
+    pending = "pending"
+    running = "running"
+    completed = "completed"
+    failed = "failed"
+    skipped = "skipped"
+
+
+class DocumentStatus(StrEnum):
+    pending = "pending"
+    processing = "processing"
+    indexed = "indexed"
+    failed = "failed"
+
+
+class FileScanStatus(StrEnum):
+    pending = "pending"
+    clean = "clean"
+    rejected = "rejected"
+
+
+class UsageKind(StrEnum):
+    llm = "llm"
+    embedding = "embedding"
+    tool = "tool"
+
+
+class PlanTier(StrEnum):
+    free = "free"
+    pro = "pro"
+    business = "business"
+    enterprise = "enterprise"
+
+
+class SubscriptionStatus(StrEnum):
+    active = "active"
+    past_due = "past_due"
+    cancelled = "cancelled"
+
+
+class AgentCategory(StrEnum):
+    orchestration = "orchestration"
+    strategy = "strategy"
+    research = "research"
+    marketing = "marketing"
+    product = "product"
+    finance = "finance"
+    operations = "operations"
+    reporting = "reporting"

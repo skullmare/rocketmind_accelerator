@@ -1,0 +1,503 @@
+"""Административная панель: настройка всей AI-инфраструктуры.
+
+Доступ только у администратора платформы. Каждое изменение пишется в аудит.
+Важно: права администратора платформы НЕ дают доступа к данным компаний —
+здесь настраивается инфраструктура, а не читаются чужие проекты.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
+from sqlalchemy import func, select
+
+from app.api.deps import (
+    AdminUser,
+    AuditDep,
+    DBDep,
+    FileServiceDep,
+    client_ip,
+)
+from app.core.errors import ValidationError
+from app.db.models import (
+    Agent,
+    Company,
+    Project,
+    Run,
+    Tool,
+    UsageRecord,
+    User,
+)
+from app.schemas.admin import (
+    AgentIn,
+    AgentKnowledgeIn,
+    AgentOut,
+    AgentToolsIn,
+    AgentUpdateIn,
+    AIModelIn,
+    AIModelOut,
+    AuditLogOut,
+    DocumentOut,
+    KnowledgeBaseIn,
+    KnowledgeBaseOut,
+    PlatformStatsOut,
+    ToolIn,
+    ToolOut,
+    ToolUpdateIn,
+)
+from app.schemas.common import OkResponse
+from app.services.admin_service import (
+    AgentAdminService,
+    KnowledgeAdminService,
+    ModelAdminService,
+    ToolAdminService,
+)
+from app.services.audit_service import AuditAction
+from app.workers.queue import enqueue_document_ingestion
+
+router = APIRouter(prefix="/admin", tags=["admin"])
+
+
+def get_agent_admin(session: DBDep) -> AgentAdminService:
+    return AgentAdminService(session)
+
+
+def get_tool_admin(session: DBDep) -> ToolAdminService:
+    return ToolAdminService(session)
+
+
+def get_model_admin(session: DBDep) -> ModelAdminService:
+    return ModelAdminService(session)
+
+
+def get_knowledge_admin(session: DBDep) -> KnowledgeAdminService:
+    return KnowledgeAdminService(session)
+
+
+AgentAdminDep = Annotated[AgentAdminService, Depends(get_agent_admin)]
+ToolAdminDep = Annotated[ToolAdminService, Depends(get_tool_admin)]
+ModelAdminDep = Annotated[ModelAdminService, Depends(get_model_admin)]
+KnowledgeAdminDep = Annotated[KnowledgeAdminService, Depends(get_knowledge_admin)]
+
+
+# --- Агенты -----------------------------------------------------------------
+
+
+@router.get("/agents", response_model=list[AgentOut])
+async def list_agents(admin: AdminUser, agents: AgentAdminDep) -> list[AgentOut]:
+    return [AgentOut.model_validate(agent) for agent in await agents.list_all()]
+
+
+@router.post("/agents", response_model=AgentOut, status_code=status.HTTP_201_CREATED)
+async def create_agent(
+    payload: AgentIn,
+    request: Request,
+    admin: AdminUser,
+    agents: AgentAdminDep,
+    audit: AuditDep,
+) -> AgentOut:
+    """Создаёт нового специализированного агента.
+
+    Агент сразу становится доступен Alex для делегирования — код не меняется.
+    """
+    agent = await agents.create(payload.model_dump())
+    await audit.record(
+        AuditAction.agent_created,
+        actor_user_id=admin.id,
+        target_type="agent",
+        target_id=agent.id,
+        ip_address=client_ip(request),
+        payload={"key": agent.key},
+    )
+    return AgentOut.model_validate(agent)
+
+
+@router.get("/agents/{agent_id}", response_model=AgentOut)
+async def get_agent(agent_id: UUID, admin: AdminUser, agents: AgentAdminDep) -> AgentOut:
+    return AgentOut.model_validate(await agents.get(agent_id))
+
+
+@router.patch("/agents/{agent_id}", response_model=AgentOut)
+async def update_agent(
+    agent_id: UUID,
+    payload: AgentUpdateIn,
+    request: Request,
+    admin: AdminUser,
+    agents: AgentAdminDep,
+    audit: AuditDep,
+) -> AgentOut:
+    """Обновляет агента, включая системного Alex."""
+    agent = await agents.update(agent_id, payload.model_dump(exclude_unset=True))
+    await audit.record(
+        AuditAction.agent_updated,
+        actor_user_id=admin.id,
+        target_type="agent",
+        target_id=agent.id,
+        ip_address=client_ip(request),
+        payload={"key": agent.key, "fields": sorted(payload.model_dump(exclude_unset=True))},
+    )
+    return AgentOut.model_validate(agent)
+
+
+@router.delete("/agents/{agent_id}", response_model=OkResponse)
+async def delete_agent(
+    agent_id: UUID,
+    request: Request,
+    admin: AdminUser,
+    agents: AgentAdminDep,
+    audit: AuditDep,
+) -> OkResponse:
+    """Удаляет агента. Alex защищён от удаления."""
+    agent = await agents.get(agent_id)
+    key = agent.key
+    await agents.delete(agent_id)
+    await audit.record(
+        AuditAction.agent_deleted,
+        actor_user_id=admin.id,
+        target_type="agent",
+        target_id=agent_id,
+        ip_address=client_ip(request),
+        payload={"key": key},
+    )
+    return OkResponse(message="Агент удалён")
+
+
+@router.put("/agents/{agent_id}/tools", response_model=AgentOut)
+async def set_agent_tools(
+    agent_id: UUID, payload: AgentToolsIn, admin: AdminUser, agents: AgentAdminDep
+) -> AgentOut:
+    """Подключает агенту набор инструментов."""
+    return AgentOut.model_validate(await agents.set_tools(agent_id, payload.tool_ids))
+
+
+@router.put("/agents/{agent_id}/knowledge", response_model=AgentOut)
+async def set_agent_knowledge(
+    agent_id: UUID, payload: AgentKnowledgeIn, admin: AdminUser, agents: AgentAdminDep
+) -> AgentOut:
+    """Подключает агенту базы знаний."""
+    return AgentOut.model_validate(
+        await agents.set_knowledge_bases(agent_id, payload.knowledge_base_ids)
+    )
+
+
+# --- Инструменты ------------------------------------------------------------
+
+
+@router.get("/tools", response_model=list[ToolOut])
+async def list_tools(admin: AdminUser, tools: ToolAdminDep) -> list[ToolOut]:
+    return [ToolOut.model_validate(tool) for tool in await tools.list_all()]
+
+
+@router.get("/tools/implementations", response_model=list[str])
+async def list_tool_implementations(admin: AdminUser, tools: ToolAdminDep) -> list[str]:
+    """Доступные реализации инструментов (для выпадающего списка в UI)."""
+    return tools.available_implementations()
+
+
+@router.post("/tools", response_model=ToolOut, status_code=status.HTTP_201_CREATED)
+async def create_tool(
+    payload: ToolIn,
+    request: Request,
+    admin: AdminUser,
+    tools: ToolAdminDep,
+    audit: AuditDep,
+) -> ToolOut:
+    tool = await tools.create(payload.model_dump())
+    await audit.record(
+        AuditAction.tool_created,
+        actor_user_id=admin.id,
+        target_type="tool",
+        target_id=tool.id,
+        ip_address=client_ip(request),
+        payload={"key": tool.key},
+    )
+    return ToolOut.model_validate(tool)
+
+
+@router.patch("/tools/{tool_id}", response_model=ToolOut)
+async def update_tool(
+    tool_id: UUID,
+    payload: ToolUpdateIn,
+    request: Request,
+    admin: AdminUser,
+    tools: ToolAdminDep,
+    audit: AuditDep,
+) -> ToolOut:
+    tool = await tools.update(tool_id, payload.model_dump(exclude_unset=True))
+    await audit.record(
+        AuditAction.tool_updated,
+        actor_user_id=admin.id,
+        target_type="tool",
+        target_id=tool.id,
+        ip_address=client_ip(request),
+    )
+    return ToolOut.model_validate(tool)
+
+
+@router.delete("/tools/{tool_id}", response_model=OkResponse)
+async def delete_tool(
+    tool_id: UUID,
+    request: Request,
+    admin: AdminUser,
+    tools: ToolAdminDep,
+    audit: AuditDep,
+) -> OkResponse:
+    await tools.delete(tool_id)
+    await audit.record(
+        AuditAction.tool_deleted,
+        actor_user_id=admin.id,
+        target_type="tool",
+        target_id=tool_id,
+        ip_address=client_ip(request),
+    )
+    return OkResponse(message="Инструмент удалён")
+
+
+# --- Модели -----------------------------------------------------------------
+
+
+@router.get("/models", response_model=list[AIModelOut])
+async def list_models(admin: AdminUser, models: ModelAdminDep) -> list[AIModelOut]:
+    return [AIModelOut.model_validate(model) for model in await models.list_all()]
+
+
+@router.post("/models", response_model=AIModelOut, status_code=status.HTTP_201_CREATED)
+async def create_model(
+    payload: AIModelIn,
+    request: Request,
+    admin: AdminUser,
+    models: ModelAdminDep,
+    audit: AuditDep,
+) -> AIModelOut:
+    """Добавляет модель. Цены задаются за 1M токенов — по ним считается стоимость."""
+    model = await models.create(payload.model_dump())
+    await audit.record(
+        AuditAction.model_created,
+        actor_user_id=admin.id,
+        target_type="model",
+        target_id=model.id,
+        ip_address=client_ip(request),
+        payload={"model_key": model.model_key},
+    )
+    return AIModelOut.model_validate(model)
+
+
+@router.patch("/models/{model_id}", response_model=AIModelOut)
+async def update_model(
+    model_id: UUID,
+    payload: AIModelIn,
+    request: Request,
+    admin: AdminUser,
+    models: ModelAdminDep,
+    audit: AuditDep,
+) -> AIModelOut:
+    model = await models.update(model_id, payload.model_dump(exclude_unset=True))
+    await audit.record(
+        AuditAction.model_updated,
+        actor_user_id=admin.id,
+        target_type="model",
+        target_id=model.id,
+        ip_address=client_ip(request),
+    )
+    return AIModelOut.model_validate(model)
+
+
+@router.delete("/models/{model_id}", response_model=OkResponse)
+async def delete_model(
+    model_id: UUID,
+    request: Request,
+    admin: AdminUser,
+    models: ModelAdminDep,
+    audit: AuditDep,
+) -> OkResponse:
+    await models.delete(model_id)
+    await audit.record(
+        AuditAction.model_deleted,
+        actor_user_id=admin.id,
+        target_type="model",
+        target_id=model_id,
+        ip_address=client_ip(request),
+    )
+    return OkResponse(message="Модель удалена")
+
+
+# --- Знания -----------------------------------------------------------------
+
+
+@router.get("/knowledge-bases", response_model=list[KnowledgeBaseOut])
+async def list_knowledge_bases(
+    admin: AdminUser, knowledge: KnowledgeAdminDep
+) -> list[KnowledgeBaseOut]:
+    return [KnowledgeBaseOut.model_validate(base) for base in await knowledge.list_bases()]
+
+
+@router.post(
+    "/knowledge-bases", response_model=KnowledgeBaseOut, status_code=status.HTTP_201_CREATED
+)
+async def create_knowledge_base(
+    payload: KnowledgeBaseIn,
+    request: Request,
+    admin: AdminUser,
+    knowledge: KnowledgeAdminDep,
+    audit: AuditDep,
+) -> KnowledgeBaseOut:
+    """Создаёт базу знаний. Без `company_id` она глобальная для всей платформы."""
+    base = await knowledge.create_base(payload.model_dump())
+    await audit.record(
+        AuditAction.knowledge_created,
+        actor_user_id=admin.id,
+        company_id=base.company_id,
+        target_type="knowledge_base",
+        target_id=base.id,
+        ip_address=client_ip(request),
+    )
+    return KnowledgeBaseOut.model_validate(base)
+
+
+@router.delete("/knowledge-bases/{base_id}", response_model=OkResponse)
+async def delete_knowledge_base(
+    base_id: UUID,
+    request: Request,
+    admin: AdminUser,
+    knowledge: KnowledgeAdminDep,
+    audit: AuditDep,
+) -> OkResponse:
+    await knowledge.delete_base(base_id)
+    await audit.record(
+        AuditAction.knowledge_deleted,
+        actor_user_id=admin.id,
+        target_type="knowledge_base",
+        target_id=base_id,
+        ip_address=client_ip(request),
+    )
+    return OkResponse(message="База знаний удалена")
+
+
+@router.get("/knowledge-bases/{base_id}/documents", response_model=list[DocumentOut])
+async def list_documents(
+    base_id: UUID, admin: AdminUser, knowledge: KnowledgeAdminDep
+) -> list[DocumentOut]:
+    return [
+        DocumentOut.model_validate(document) for document in await knowledge.list_documents(base_id)
+    ]
+
+
+@router.post(
+    "/knowledge-bases/{base_id}/documents",
+    response_model=DocumentOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def upload_document(
+    base_id: UUID,
+    request: Request,
+    admin: AdminUser,
+    knowledge: KnowledgeAdminDep,
+    files: FileServiceDep,
+    audit: AuditDep,
+    upload: UploadFile = File(...),
+    title: str | None = Form(default=None),
+) -> DocumentOut:
+    """Загружает документ в базу знаний и ставит его в очередь на индексацию.
+
+    Возвращает 202: индексация идёт в фоне, статус документа обновится сам.
+    """
+    base = await knowledge.get_base(base_id)
+    if base.company_id is None and not admin.is_platform_admin:
+        raise ValidationError("Глобальные базы знаний доступны только администратору")
+
+    data = await upload.read()
+    stored = await files.upload(
+        company_id=base.company_id or admin.id,
+        project_id=None,
+        uploader=admin,
+        data=data,
+        filename=upload.filename or "document",
+        content_type=upload.content_type or "application/octet-stream",
+    )
+    document = await knowledge.create_document(
+        knowledge_base_id=base_id,
+        company_id=base.company_id,
+        file_id=stored.id,
+        title=title or stored.filename,
+        checksum=stored.checksum,
+    )
+    await enqueue_document_ingestion(document.id)
+
+    await audit.record(
+        AuditAction.document_uploaded,
+        actor_user_id=admin.id,
+        company_id=base.company_id,
+        target_type="document",
+        target_id=document.id,
+        ip_address=client_ip(request),
+        payload={"title": document.title},
+    )
+    return DocumentOut.model_validate(document)
+
+
+@router.delete("/documents/{document_id}", response_model=OkResponse)
+async def delete_document(
+    document_id: UUID,
+    request: Request,
+    admin: AdminUser,
+    knowledge: KnowledgeAdminDep,
+    audit: AuditDep,
+) -> OkResponse:
+    await knowledge.delete_document(document_id)
+    await audit.record(
+        AuditAction.document_deleted,
+        actor_user_id=admin.id,
+        target_type="document",
+        target_id=document_id,
+        ip_address=client_ip(request),
+    )
+    return OkResponse(message="Документ удалён")
+
+
+@router.post("/documents/{document_id}/reindex", response_model=OkResponse)
+async def reindex_document(document_id: UUID, admin: AdminUser) -> OkResponse:
+    """Повторно индексирует документ (после смены параметров базы знаний)."""
+    await enqueue_document_ingestion(document_id)
+    return OkResponse(message="Переиндексация запущена")
+
+
+# --- Мониторинг -------------------------------------------------------------
+
+
+@router.get("/stats", response_model=PlatformStatsOut)
+async def platform_stats(admin: AdminUser, session: DBDep) -> PlatformStatsOut:
+    """Сводка по платформе для дашборда администратора."""
+    from datetime import UTC, datetime, timedelta
+
+    since = datetime.now(UTC) - timedelta(days=30)
+
+    async def count(model, *conditions) -> int:
+        return int(await session.scalar(select(func.count(model.id)).where(*conditions)) or 0)
+
+    cost = await session.scalar(
+        select(func.coalesce(func.sum(UsageRecord.cost_usd), 0.0)).where(
+            UsageRecord.created_at >= since
+        )
+    )
+    return PlatformStatsOut(
+        users=await count(User),
+        companies=await count(Company),
+        projects=await count(Project),
+        runs_last_30d=await count(Run, Run.created_at >= since),
+        cost_last_30d_usd=round(float(cost or 0.0), 4),
+        active_agents=await count(Agent, Agent.is_active.is_(True)),
+        active_tools=await count(Tool, Tool.is_active.is_(True)),
+    )
+
+
+@router.get("/audit", response_model=list[AuditLogOut])
+async def platform_audit(
+    admin: AdminUser, audit: AuditDep, limit: int = 200, offset: int = 0
+) -> list[AuditLogOut]:
+    """Журнал аудита платформы."""
+    return [
+        AuditLogOut.model_validate(entry)
+        for entry in await audit.list_platform(limit=min(limit, 500), offset=offset)
+    ]

@@ -1,0 +1,336 @@
+"""Адаптер OpenRouter (OpenAI-совместимый chat completions API).
+
+Единственное место в системе, знающее про OpenRouter. Здесь же выполняется
+критичная для безопасности операция: **отбрасывание полей с внутренними
+рассуждениями модели** (`reasoning`, `reasoning_details`) до того, как ответ
+попадёт в доменные объекты.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from typing import Any
+
+import httpx
+
+from app.ai.providers.base import (
+    ChatMessage,
+    CompletionRequest,
+    CompletionResult,
+    StreamChunk,
+    ToolCall,
+    Usage,
+)
+from app.core.errors import ExternalServiceError
+from app.core.logging import get_logger
+from app.core.net import build_api_client
+
+log = get_logger(__name__)
+
+
+class OpenRouterProvider:
+    """Провайдер моделей через OpenRouter."""
+
+    name = "openrouter"
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        base_url: str,
+        timeout_seconds: float,
+        app_url: str = "",
+        app_name: str = "R-Accelerator",
+    ) -> None:
+        if not api_key:
+            raise ValueError("OPENROUTER_API_KEY не задан")
+        self._client = build_api_client(
+            base_url,
+            timeout=timeout_seconds,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                # OpenRouter использует эти заголовки для атрибуции приложения.
+                "HTTP-Referer": app_url,
+                "X-Title": app_name,
+            },
+        )
+
+    async def complete(self, request: CompletionRequest) -> CompletionResult:
+        payload = self._build_payload(request)
+        try:
+            response = await self._client.post("/chat/completions", json=payload)
+        except httpx.TimeoutException as exc:
+            raise ExternalServiceError("Модель не ответила в отведённое время") from exc
+        except httpx.HTTPError as exc:
+            raise ExternalServiceError("Ошибка обращения к провайдеру модели") from exc
+
+        if response.status_code == 429:
+            raise ExternalServiceError(
+                "Провайдер модели ограничил частоту запросов",
+                details={"retry_after": response.headers.get("retry-after")},
+            )
+        if response.status_code >= 400:
+            # Тело ответа может содержать эхо промпта — наружу его не отдаём.
+            log.error(
+                "openrouter_error",
+                status=response.status_code,
+                body=response.text[:500],
+                model=request.model,
+            )
+            raise ExternalServiceError(f"Провайдер модели вернул ошибку {response.status_code}")
+
+        return self._parse_response(response.json(), request.model)
+
+    async def stream(self, request: CompletionRequest) -> AsyncIterator[StreamChunk]:
+        """Потоковая генерация ответа.
+
+        Дельты с внутренними рассуждениями модели (`reasoning`) сознательно
+        не читаются: пользователю уходит только основной текст ответа.
+        """
+        payload = self._build_payload(request) | {"stream": True}
+        accumulator = _StreamAccumulator(requested_model=request.model)
+
+        try:
+            async with self._client.stream("POST", "/chat/completions", json=payload) as response:
+                if response.status_code >= 400:
+                    await response.aread()
+                    log.error("openrouter_stream_error", status=response.status_code)
+                    raise ExternalServiceError(
+                        f"Провайдер модели вернул ошибку {response.status_code}"
+                    )
+
+                async for line in response.aiter_lines():
+                    delta = accumulator.consume_line(line)
+                    if delta:
+                        yield StreamChunk(delta_text=delta)
+        except httpx.TimeoutException as exc:
+            raise ExternalServiceError("Модель не ответила в отведённое время") from exc
+        except httpx.HTTPError as exc:
+            raise ExternalServiceError("Ошибка обращения к провайдеру модели") from exc
+
+        yield StreamChunk(final=accumulator.build_result())
+
+    def _build_payload(self, request: CompletionRequest) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": request.model,
+            "messages": [message.to_wire() for message in request.messages],
+            "temperature": request.temperature,
+            "max_tokens": request.max_output_tokens,
+        }
+        if request.tools:
+            payload["tools"] = [tool.to_wire() for tool in request.tools]
+            payload["tool_choice"] = "auto"
+        if request.response_format:
+            payload["response_format"] = request.response_format
+        if request.stop:
+            payload["stop"] = request.stop
+        return payload
+
+    def _parse_response(self, data: dict[str, Any], requested_model: str) -> CompletionResult:
+        choices = data.get("choices") or []
+        if not choices:
+            raise ExternalServiceError("Провайдер вернул пустой ответ")
+
+        choice = choices[0]
+        message = choice.get("message", {})
+
+        # Внутренние рассуждения модели сознательно игнорируются: они не
+        # присваиваются ни одному полю доменного объекта.
+        content = message.get("content") or ""
+
+        usage_data = data.get("usage") or {}
+        return CompletionResult(
+            content=content,
+            tool_calls=self._parse_tool_calls(message.get("tool_calls") or []),
+            usage=Usage(
+                input_tokens=int(usage_data.get("prompt_tokens", 0)),
+                output_tokens=int(usage_data.get("completion_tokens", 0)),
+            ),
+            model=data.get("model") or requested_model,
+            finish_reason=choice.get("finish_reason") or "stop",
+        )
+
+    @staticmethod
+    def _parse_tool_calls(raw_calls: list[dict[str, Any]]) -> list[ToolCall]:
+        calls: list[ToolCall] = []
+        for raw in raw_calls:
+            function = raw.get("function") or {}
+            raw_arguments = function.get("arguments") or "{}"
+            try:
+                arguments = json.loads(raw_arguments)
+            except json.JSONDecodeError:
+                # Модель иногда возвращает невалидный JSON — не роняем запуск,
+                # инструмент сам отвергнет некорректные аргументы.
+                log.warning("tool_arguments_invalid_json", tool=function.get("name"))
+                arguments = {}
+            if not isinstance(arguments, dict):
+                arguments = {}
+            calls.append(
+                ToolCall(
+                    id=raw.get("id") or "call_unknown",
+                    name=function.get("name") or "",
+                    arguments=arguments,
+                )
+            )
+        return calls
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+
+class _StreamAccumulator:
+    """Сборка потокового ответа OpenAI-совместимого API.
+
+    Собирает текст и постепенно приходящие аргументы вызовов инструментов
+    (они приезжают по кускам и склеиваются по индексу).
+    """
+
+    def __init__(self, requested_model: str) -> None:
+        self._model = requested_model
+        self._content: list[str] = []
+        self._tool_calls: dict[int, dict[str, Any]] = {}
+        self._usage = Usage()
+        self._finish_reason = "stop"
+
+    def consume_line(self, line: str) -> str:
+        """Обрабатывает строку SSE и возвращает текстовую дельту (если есть)."""
+        line = line.strip()
+        if not line or not line.startswith("data:"):
+            return ""
+
+        data = line[5:].strip()
+        if data == "[DONE]":
+            return ""
+
+        try:
+            event = json.loads(data)
+        except json.JSONDecodeError:
+            return ""
+
+        if usage := event.get("usage"):
+            self._usage = Usage(
+                input_tokens=int(usage.get("prompt_tokens", 0)),
+                output_tokens=int(usage.get("completion_tokens", 0)),
+            )
+
+        choices = event.get("choices") or []
+        if not choices:
+            return ""
+
+        choice = choices[0]
+        if reason := choice.get("finish_reason"):
+            self._finish_reason = reason
+
+        delta = choice.get("delta") or {}
+        self._accumulate_tool_calls(delta.get("tool_calls") or [])
+
+        # Поле с рассуждениями модели игнорируется — наружу оно не идёт.
+        text = delta.get("content") or ""
+        if text:
+            self._content.append(text)
+        return text
+
+    def _accumulate_tool_calls(self, deltas: list[dict[str, Any]]) -> None:
+        for item in deltas:
+            index = int(item.get("index", 0))
+            slot = self._tool_calls.setdefault(index, {"id": "", "name": "", "arguments": ""})
+            if item_id := item.get("id"):
+                slot["id"] = item_id
+            function = item.get("function") or {}
+            if name := function.get("name"):
+                slot["name"] = name
+            if arguments := function.get("arguments"):
+                slot["arguments"] += arguments
+
+    def build_result(self) -> CompletionResult:
+        tool_calls: list[ToolCall] = []
+        for index in sorted(self._tool_calls):
+            slot = self._tool_calls[index]
+            if not slot["name"]:
+                continue
+            try:
+                arguments = json.loads(slot["arguments"] or "{}")
+            except json.JSONDecodeError:
+                log.warning("stream_tool_arguments_invalid", tool=slot["name"])
+                arguments = {}
+            tool_calls.append(
+                ToolCall(
+                    id=slot["id"] or f"call_{index}",
+                    name=slot["name"],
+                    arguments=arguments if isinstance(arguments, dict) else {},
+                )
+            )
+
+        return CompletionResult(
+            content="".join(self._content),
+            tool_calls=tool_calls,
+            usage=self._usage,
+            model=self._model,
+            finish_reason=self._finish_reason,
+        )
+
+
+class OpenAICompatibleEmbeddingProvider:
+    """Провайдер эмбеддингов через OpenAI-совместимый `/embeddings`."""
+
+    name = "openai-compatible"
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        base_url: str,
+        model: str,
+        dimensions: int,
+        timeout_seconds: float = 60.0,
+    ) -> None:
+        if not api_key:
+            raise ValueError("EMBEDDING_API_KEY не задан")
+        self._model = model
+        self.dimensions = dimensions
+        self._client = build_api_client(
+            base_url,
+            timeout=timeout_seconds,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+        )
+
+    async def embed(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        try:
+            response = await self._client.post(
+                "/embeddings", json={"model": self._model, "input": texts}
+            )
+        except httpx.HTTPError as exc:
+            raise ExternalServiceError("Ошибка сервиса эмбеддингов") from exc
+
+        if response.status_code >= 400:
+            log.error("embedding_error", status=response.status_code)
+            raise ExternalServiceError(f"Сервис эмбеддингов вернул ошибку {response.status_code}")
+
+        data = response.json().get("data") or []
+        return [item["embedding"] for item in sorted(data, key=lambda x: x.get("index", 0))]
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+
+class ChatMessageFactory:
+    """Небольшие помощники для сборки диалога (читаемость вызывающего кода)."""
+
+    @staticmethod
+    def system(content: str) -> ChatMessage:
+        from app.ai.providers.base import Role
+
+        return ChatMessage(role=Role.system, content=content)
+
+    @staticmethod
+    def user(content: str) -> ChatMessage:
+        from app.ai.providers.base import Role
+
+        return ChatMessage(role=Role.user, content=content)

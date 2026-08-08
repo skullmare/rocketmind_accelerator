@@ -1,0 +1,326 @@
+/**
+ * HTTP-клиент к API R-Accelerator.
+ *
+ * Особенности:
+ *  * `credentials: "include"` — токены живут в httpOnly-куках, а не в
+ *    localStorage: XSS не позволяет их украсть;
+ *  * при 401 выполняется один прозрачный refresh, после чего запрос
+ *    повторяется — пользователь не видит разлогинивания каждые 15 минут;
+ *  * ошибки приходят в едином формате `{error: {code, message, details}}`
+ *    и превращаются в `ApiError` с человекочитаемым сообщением.
+ */
+
+import type {
+  AgentProfile,
+  Company,
+  CompanyRole,
+  CompanyWithRole,
+  Member,
+  Message,
+  Project,
+  ProjectSummary,
+  Run,
+  RunEvent,
+  RunStep,
+  StoredFile,
+  Usage,
+  User,
+} from "./types";
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const API_PREFIX = "/api/v1";
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly details: Record<string, unknown> = {},
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+
+  get isAuthError(): boolean {
+    return this.status === 401;
+  }
+
+  get isQuotaError(): boolean {
+    return this.status === 402;
+  }
+}
+
+interface RequestOptions extends Omit<RequestInit, "body"> {
+  body?: unknown;
+  /** Внутренний флаг: запрос уже повторялся после refresh. */
+  _retried?: boolean;
+}
+
+async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const { body, _retried, headers, ...rest } = options;
+  const isFormData = body instanceof FormData;
+
+  const response = await fetch(`${API_URL}${API_PREFIX}${path}`, {
+    ...rest,
+    credentials: "include",
+    headers: {
+      ...(isFormData ? {} : { "Content-Type": "application/json" }),
+      ...(headers ?? {}),
+    },
+    body: isFormData ? body : body !== undefined ? JSON.stringify(body) : undefined,
+  });
+
+  // Истёк access-токен — обновляем сессию и повторяем запрос один раз.
+  if (response.status === 401 && !_retried && !path.startsWith("/auth/")) {
+    const refreshed = await tryRefresh();
+    if (refreshed) {
+      return request<T>(path, { ...options, _retried: true });
+    }
+  }
+
+  if (!response.ok) {
+    throw await toApiError(response);
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+  return (await response.json()) as T;
+}
+
+async function toApiError(response: Response): Promise<ApiError> {
+  let code = "http_error";
+  let message = `Ошибка запроса (${response.status})`;
+  let details: Record<string, unknown> = {};
+
+  try {
+    const payload = (await response.json()) as {
+      error?: { code?: string; message?: string; details?: Record<string, unknown> };
+    };
+    if (payload.error) {
+      code = payload.error.code ?? code;
+      message = payload.error.message ?? message;
+      details = payload.error.details ?? {};
+    }
+  } catch {
+    // Тело не JSON — оставляем сообщение по умолчанию.
+  }
+  return new ApiError(response.status, code, message, details);
+}
+
+let refreshPromise: Promise<boolean> | null = null;
+
+/** Обновление сессии. Параллельные вызовы делят один запрос. */
+async function tryRefresh(): Promise<boolean> {
+  if (!refreshPromise) {
+    refreshPromise = fetch(`${API_URL}${API_PREFIX}/auth/refresh`, {
+      method: "POST",
+      credentials: "include",
+    })
+      .then((response) => response.ok)
+      .catch(() => false)
+      .finally(() => {
+        refreshPromise = null;
+      });
+  }
+  return refreshPromise;
+}
+
+// --- Публичный интерфейс ----------------------------------------------------
+
+export const api = {
+  auth: {
+    requestCode: (email: string) =>
+      request<{ ok: boolean; message: string }>("/auth/request-code", {
+        method: "POST",
+        body: { email },
+      }),
+    verifyCode: (email: string, code: string) =>
+      request<{ user: User; is_new_user: boolean }>("/auth/verify-code", {
+        method: "POST",
+        body: { email, code },
+      }),
+    me: () => request<User>("/auth/me"),
+    updateProfile: (payload: { full_name?: string; about?: string }) =>
+      request<User>("/auth/me", { method: "PATCH", body: payload }),
+    completeOnboarding: () =>
+      request<User>("/auth/me/complete-onboarding", { method: "POST" }),
+    logout: () => request<{ ok: boolean }>("/auth/logout", { method: "POST" }),
+  },
+
+  companies: {
+    list: () => request<CompanyWithRole[]>("/companies"),
+    create: (payload: {
+      name: string;
+      industry?: string;
+      website?: string;
+      size?: string;
+      stage?: string;
+      description?: string;
+      my_position?: string;
+    }) => request<Company>("/companies", { method: "POST", body: payload }),
+    get: (companyId: string) => request<Company>(`/companies/${companyId}`),
+    update: (companyId: string, payload: Partial<Company>) =>
+      request<Company>(`/companies/${companyId}`, { method: "PATCH", body: payload }),
+    members: (companyId: string) => request<Member[]>(`/companies/${companyId}/members`),
+    invite: (companyId: string, payload: { email: string; role: CompanyRole; position?: string }) =>
+      request<Member>(`/companies/${companyId}/members`, { method: "POST", body: payload }),
+    changeRole: (companyId: string, memberId: string, role: CompanyRole) =>
+      request<{ ok: boolean }>(`/companies/${companyId}/members/${memberId}`, {
+        method: "PATCH",
+        body: { role },
+      }),
+    removeMember: (companyId: string, memberId: string) =>
+      request<{ ok: boolean }>(`/companies/${companyId}/members/${memberId}`, {
+        method: "DELETE",
+      }),
+    usage: (companyId: string) => request<Usage>(`/companies/${companyId}/usage`),
+    usageByAgent: (companyId: string) =>
+      request<{ agent_key: string; cost_usd: number; tokens: number; calls: number }[]>(
+        `/companies/${companyId}/usage/by-agent`,
+      ),
+  },
+
+  projects: {
+    list: (companyId: string) =>
+      request<ProjectSummary[]>(`/companies/${companyId}/projects`),
+    create: (
+      companyId: string,
+      payload: { name: string; description?: string; goal?: string; first_message?: string },
+    ) => request<Project>(`/companies/${companyId}/projects`, { method: "POST", body: payload }),
+    get: (projectId: string) => request<Project>(`/projects/${projectId}`),
+    update: (projectId: string, payload: Partial<Project>) =>
+      request<Project>(`/projects/${projectId}`, { method: "PATCH", body: payload }),
+    archive: (projectId: string) =>
+      request<Project>(`/projects/${projectId}/archive`, { method: "POST" }),
+    stats: (projectId: string) =>
+      request<{ messages: number; runs: number; cost_usd: number }>(
+        `/projects/${projectId}/stats`,
+      ),
+    files: (projectId: string) => request<StoredFile[]>(`/projects/${projectId}/files`),
+    activeRun: (projectId: string) =>
+      request<{ run_id: string | null; status: string | null }>(
+        `/projects/${projectId}/active-run`,
+      ),
+  },
+
+  chat: {
+    messages: (projectId: string, params?: { limit?: number; before_position?: number }) => {
+      const query = new URLSearchParams();
+      if (params?.limit) query.set("limit", String(params.limit));
+      if (params?.before_position) query.set("before_position", String(params.before_position));
+      const suffix = query.toString() ? `?${query}` : "";
+      return request<Message[]>(`/projects/${projectId}/messages${suffix}`);
+    },
+    send: (projectId: string, content: string, attachmentIds: string[] = []) =>
+      request<{ message: Message; run_id: string }>(`/projects/${projectId}/messages`, {
+        method: "POST",
+        body: { content, attachment_ids: attachmentIds },
+      }),
+  },
+
+  runs: {
+    get: (runId: string) => request<{ run: Run; steps: RunStep[] }>(`/runs/${runId}`),
+    events: (runId: string, afterSeq = 0) =>
+      request<RunEvent[]>(`/runs/${runId}/events?after_seq=${afterSeq}`),
+    messages: (runId: string) => request<Message[]>(`/runs/${runId}/messages`),
+    cancel: (runId: string) =>
+      request<{ ok: boolean }>(`/runs/${runId}/cancel`, { method: "POST" }),
+    streamUrl: (runId: string, afterSeq = 0) =>
+      `${API_URL}${API_PREFIX}/runs/${runId}/stream?after_seq=${afterSeq}`,
+  },
+
+  files: {
+    upload: async (companyId: string, file: File, projectId?: string) => {
+      const form = new FormData();
+      form.append("upload", file);
+      if (projectId) form.append("project_id", projectId);
+      return request<StoredFile>(`/companies/${companyId}/files`, {
+        method: "POST",
+        body: form,
+      });
+    },
+    downloadUrl: (fileId: string) =>
+      request<{ url: string; filename: string; expires_in: number }>(
+        `/files/${fileId}/download`,
+      ),
+    remove: (fileId: string) =>
+      request<{ ok: boolean }>(`/files/${fileId}`, { method: "DELETE" }),
+    listForCompany: (companyId: string) =>
+      request<StoredFile[]>(`/companies/${companyId}/files`),
+  },
+
+  agents: {
+    list: () => request<AgentProfile[]>("/agents"),
+  },
+
+  admin: {
+    agents: () => request<Record<string, unknown>[]>("/admin/agents"),
+    createAgent: (payload: Record<string, unknown>) =>
+      request<Record<string, unknown>>("/admin/agents", { method: "POST", body: payload }),
+    updateAgent: (agentId: string, payload: Record<string, unknown>) =>
+      request<Record<string, unknown>>(`/admin/agents/${agentId}`, {
+        method: "PATCH",
+        body: payload,
+      }),
+    deleteAgent: (agentId: string) =>
+      request<{ ok: boolean }>(`/admin/agents/${agentId}`, { method: "DELETE" }),
+    setAgentTools: (agentId: string, toolIds: string[]) =>
+      request<Record<string, unknown>>(`/admin/agents/${agentId}/tools`, {
+        method: "PUT",
+        body: { tool_ids: toolIds },
+      }),
+    setAgentKnowledge: (agentId: string, baseIds: string[]) =>
+      request<Record<string, unknown>>(`/admin/agents/${agentId}/knowledge`, {
+        method: "PUT",
+        body: { knowledge_base_ids: baseIds },
+      }),
+    tools: () => request<Record<string, unknown>[]>("/admin/tools"),
+    toolImplementations: () => request<string[]>("/admin/tools/implementations"),
+    createTool: (payload: Record<string, unknown>) =>
+      request<Record<string, unknown>>("/admin/tools", { method: "POST", body: payload }),
+    updateTool: (toolId: string, payload: Record<string, unknown>) =>
+      request<Record<string, unknown>>(`/admin/tools/${toolId}`, {
+        method: "PATCH",
+        body: payload,
+      }),
+    deleteTool: (toolId: string) =>
+      request<{ ok: boolean }>(`/admin/tools/${toolId}`, { method: "DELETE" }),
+    models: () => request<Record<string, unknown>[]>("/admin/models"),
+    createModel: (payload: Record<string, unknown>) =>
+      request<Record<string, unknown>>("/admin/models", { method: "POST", body: payload }),
+    updateModel: (modelId: string, payload: Record<string, unknown>) =>
+      request<Record<string, unknown>>(`/admin/models/${modelId}`, {
+        method: "PATCH",
+        body: payload,
+      }),
+    knowledgeBases: () => request<Record<string, unknown>[]>("/admin/knowledge-bases"),
+    createKnowledgeBase: (payload: Record<string, unknown>) =>
+      request<Record<string, unknown>>("/admin/knowledge-bases", {
+        method: "POST",
+        body: payload,
+      }),
+    documents: (baseId: string) =>
+      request<Record<string, unknown>[]>(`/admin/knowledge-bases/${baseId}/documents`),
+    uploadDocument: (baseId: string, file: File, title?: string) => {
+      const form = new FormData();
+      form.append("upload", file);
+      if (title) form.append("title", title);
+      return request<Record<string, unknown>>(`/admin/knowledge-bases/${baseId}/documents`, {
+        method: "POST",
+        body: form,
+      });
+    },
+    stats: () =>
+      request<{
+        users: number;
+        companies: number;
+        projects: number;
+        runs_last_30d: number;
+        cost_last_30d_usd: number;
+        active_agents: number;
+        active_tools: number;
+      }>("/admin/stats"),
+    audit: () => request<Record<string, unknown>[]>("/admin/audit"),
+  },
+};

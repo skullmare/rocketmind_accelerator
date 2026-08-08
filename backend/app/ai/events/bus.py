@@ -1,0 +1,164 @@
+"""Шина событий запуска: persist + Redis pub/sub.
+
+Схема доставки:
+
+    воркер ──publish──▶ [БД: run_events] ──▶ [Redis PUBLISH run:{id}]
+                                                    │
+    браузер ◀──SSE── API-инстанс ◀──SUBSCRIBE───────┘
+
+Почему так, а не «просто in-memory очередь»:
+  * запуск выполняется в arq-воркере, а SSE держит API-инстанс — нужен транспорт
+    между процессами;
+  * запись в БД делает поток воспроизводимым: при переподключении клиент
+    присылает `Last-Event-ID`, и мы догоняем пропущенное из таблицы;
+  * порядок гарантируется монотонным `seq`, который выдаёт сама БД.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+from redis.asyncio import Redis
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.ai.events.types import EventType, RunEventModel, sanitize_payload
+from app.core.logging import get_logger
+from app.db.models import Run, RunEvent
+
+log = get_logger(__name__)
+
+CHANNEL_PREFIX = "run-events"
+
+
+def channel_for(run_id: UUID | str) -> str:
+    return f"{CHANNEL_PREFIX}:{run_id}"
+
+
+class EventBus:
+    """Публикация и подписка на события запуска."""
+
+    def __init__(self, redis: Redis) -> None:
+        self._redis = redis
+
+    async def publish(
+        self,
+        session: AsyncSession,
+        *,
+        run_id: UUID,
+        event_type: EventType,
+        payload: dict[str, Any] | None = None,
+        step_key: str | None = None,
+        agent_key: str | None = None,
+    ) -> RunEventModel:
+        """Сохраняет событие и рассылает его подписчикам.
+
+        Санитизация payload выполняется здесь — это единственный путь наружу.
+        """
+        clean_payload = sanitize_payload(event_type, payload or {})
+        seq = await self._next_seq(session, run_id)
+        created_at = datetime.now(UTC)
+
+        session.add(
+            RunEvent(
+                run_id=run_id,
+                seq=seq,
+                event_type=event_type.value,
+                step_key=step_key,
+                agent_key=agent_key,
+                payload=clean_payload,
+                created_at=created_at,
+            )
+        )
+        await session.flush()
+
+        event = RunEventModel(
+            seq=seq,
+            type=event_type,
+            run_id=str(run_id),
+            step_key=step_key,
+            agent_key=agent_key,
+            payload=clean_payload,
+            ts=created_at,
+        )
+        await self._fanout(run_id, event)
+        return event
+
+    async def _next_seq(self, session: AsyncSession, run_id: UUID) -> int:
+        """Атомарно увеличивает счётчик событий запуска.
+
+        `UPDATE ... RETURNING` блокирует строку запуска на время инкремента,
+        поэтому параллельные шаги не могут получить одинаковый seq.
+        """
+        result = await session.execute(
+            update(Run)
+            .where(Run.id == run_id)
+            .values(last_event_seq=Run.last_event_seq + 1)
+            .returning(Run.last_event_seq)
+        )
+        seq = result.scalar_one_or_none()
+        if seq is None:
+            raise ValueError(f"Запуск {run_id} не найден")
+        return int(seq)
+
+    async def _fanout(self, run_id: UUID, event: RunEventModel) -> None:
+        """Рассылает событие в Redis. Сбой рассылки не должен ронять запуск."""
+        try:
+            await self._redis.publish(
+                channel_for(run_id), json.dumps(event.to_sse_data(), ensure_ascii=False)
+            )
+        except Exception as exc:  # noqa: BLE001
+            # Событие уже в БД — клиент получит его при переподключении.
+            log.warning("event_fanout_failed", run_id=str(run_id), error=str(exc))
+
+    async def replay(
+        self, session: AsyncSession, run_id: UUID, *, after_seq: int = 0, limit: int = 1000
+    ) -> list[RunEventModel]:
+        """Возвращает уже случившиеся события — для догона после переподключения."""
+        rows = await session.execute(
+            select(RunEvent)
+            .where(RunEvent.run_id == run_id, RunEvent.seq > after_seq)
+            .order_by(RunEvent.seq)
+            .limit(limit)
+        )
+        return [
+            RunEventModel(
+                seq=row.seq,
+                type=EventType(row.event_type),
+                run_id=str(row.run_id),
+                step_key=row.step_key,
+                agent_key=row.agent_key,
+                payload=row.payload,
+                ts=row.created_at,
+            )
+            for row in rows.scalars()
+        ]
+
+    async def subscribe(self, run_id: UUID) -> AsyncIterator[RunEventModel]:
+        """Асинхронный поток новых событий запуска."""
+        pubsub = self._redis.pubsub()
+        await pubsub.subscribe(channel_for(run_id))
+        try:
+            async for message in pubsub.listen():
+                if message.get("type") != "message":
+                    continue
+                try:
+                    data = json.loads(message["data"])
+                    yield RunEventModel(
+                        seq=data["seq"],
+                        type=EventType(data["type"]),
+                        run_id=data["run_id"],
+                        step_key=data.get("step_key"),
+                        agent_key=data.get("agent_key"),
+                        payload=data.get("payload", {}),
+                        ts=datetime.fromisoformat(data["ts"]),
+                    )
+                except (ValueError, KeyError) as exc:
+                    log.warning("event_decode_failed", error=str(exc))
+        finally:
+            await pubsub.unsubscribe(channel_for(run_id))
+            await pubsub.aclose()

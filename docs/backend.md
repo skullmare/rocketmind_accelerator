@@ -1,0 +1,289 @@
+# Backend R-Accelerator
+
+Python 3.11 · FastAPI · SQLAlchemy 2.0 (async) · PostgreSQL 16 + pgvector · Redis · arq
+
+---
+
+## 1. Структура
+
+```
+backend/app/
+├── main.py                 сборка ASGI-приложения, middleware, health
+├── core/                   сквозные механизмы (не знают о домене)
+│   ├── config.py           настройки из окружения (pydantic-settings)
+│   ├── logging.py          structlog + редактирование секретов
+│   ├── security.py         JWT, argon2, Fernet
+│   ├── errors.py           доменные исключения → HTTP-ответы
+│   ├── net.py              SSRF-guard для исходящих запросов
+│   ├── rate_limit.py       лимиты на Redis
+│   └── redis.py            клиент Redis
+├── db/
+│   ├── base.py             Base, миксины, соглашения об именах ограничений
+│   ├── session.py          движок и фабрика сессий
+│   ├── seed.py             первичное наполнение (агенты, инструменты, модели)
+│   └── models/             ORM-модели по доменам
+├── schemas/                Pydantic DTO — граница API
+├── api/
+│   ├── deps.py             зависимости: сессия, пользователь, сервисы, доступ
+│   └── v1/routes/          HTTP-слой
+├── services/               бизнес-логика (юз-кейсы)
+├── ai/
+│   ├── providers/          абстракция LLM + OpenRouter
+│   ├── llm/                шлюз: retry, circuit breaker, стоимость
+│   ├── agents/             рантайм агентов, память, guardrails, каталог
+│   ├── tools/              инструменты агентов
+│   ├── orchestration/      диалоговый движок, план, исполнитель, бюджет
+│   └── events/             типы событий, шина, публикатор
+├── knowledge/              chunking, извлечение текста, vector store, ingestion
+├── storage/                S3, валидация файлов
+├── billing/                тарифы, квоты, учёт потребления
+└── workers/                arq: очередь и воркер
+```
+
+### Границы слоёв
+
+```
+routes → services → {models, ai, storage, knowledge, billing}
+```
+
+* **Route** не содержит бизнес-логики и не ходит в БД напрямую. Его работа —
+  распарсить запрос, вызвать сервис, собрать DTO.
+* **Service** не знает про HTTP: ни `Request`, ни статус-кодов. Он бросает
+  доменные исключения, а `core/errors.py` переводит их в ответы.
+* **AI-слой** не импортирует `app.api` и ничего не знает про HTTP.
+* **ORM-модель** не знает про Pydantic.
+
+Нарушение этих границ — повод не принимать изменение.
+
+---
+
+## 2. Модель данных
+
+| Таблица | Назначение | Ключевые поля |
+|---|---|---|
+| `users` | Пользователи | `email`, `about`, `is_platform_admin` |
+| `auth_codes` | Одноразовые коды входа | `code_hash`, `expires_at`, `attempts` |
+| `user_sessions` | Сессии = refresh-токены | `refresh_token_hash`, `revoked_at` |
+| `companies` | Компании (арендаторы) | `slug`, `industry`, `stage`, `context` |
+| `company_members` | Членство и роль | `role`, `position` |
+| `projects` | Проекты = чаты | `name`, `goal`, `status` |
+| `messages` | Реплики диалога | `role`, `content`, `position`, `attachments`, `artifacts` |
+| `conversation_summaries` | Свёртка старой истории | `covers_up_to_position`, `facts` |
+| `runs` | Ход Alex | `status`, `plan`, `cost_usd`, `last_event_seq` |
+| `run_steps` | Делегирования агентам | `agent_key`, `objective`, `status`, `wave` |
+| `run_events` | Журнал событий (SSE) | `seq`, `event_type`, `payload` |
+| `agents` | Агенты | `key`, `system_prompt`, `model_id`, `is_system` |
+| `tools` | Инструменты | `key`, `implementation`, `config` |
+| `ai_models` | Модели и цены | `model_key`, `input_price_per_1m` |
+| `agent_tools`, `agent_knowledge_bases` | Связи агента | |
+| `knowledge_bases` | Базы знаний | `company_id` (NULL = глобальная) |
+| `documents`, `document_chunks` | Документы и вектора | `embedding vector(1536)` |
+| `files` | Метаданные объектов S3 | `object_key`, `checksum`, `scan_status` |
+| `subscriptions`, `usage_records` | Биллинг | `plan`, `cost_usd` |
+| `audit_logs` | Аудит | `action`, `actor_user_id` |
+| `integration_secrets` | Секреты интеграций | `encrypted_value` |
+
+Перечисления хранятся строками, а не нативным PostgreSQL enum: добавление
+значения не требует миграции типа и блокировки таблицы.
+
+---
+
+## 3. API
+
+Базовый префикс `/api/v1`. Полная схема — `/docs` (только вне production).
+
+### Аутентификация
+
+| Метод | Путь | Описание |
+|---|---|---|
+| POST | `/auth/request-code` | Отправить код на email |
+| POST | `/auth/verify-code` | Проверить код, открыть сессию |
+| POST | `/auth/refresh` | Обновить токены (с ротацией) |
+| POST | `/auth/logout` | Завершить сессию |
+| GET/PATCH | `/auth/me` | Профиль |
+| POST | `/auth/sessions/revoke-all` | Отозвать все сессии |
+
+### Компании и проекты
+
+| Метод | Путь | Описание |
+|---|---|---|
+| GET/POST | `/companies` | Список / создание |
+| GET/PATCH | `/companies/{id}` | Просмотр / изменение |
+| GET/POST | `/companies/{id}/members` | Участники |
+| PATCH/DELETE | `/companies/{id}/members/{member_id}` | Роль / удаление |
+| GET | `/companies/{id}/usage` | Потребление и лимиты |
+| GET | `/companies/{id}/usage/by-agent` | Расходы по агентам |
+| GET/POST | `/companies/{id}/projects` | Проекты |
+| GET/PATCH | `/projects/{id}` | Проект |
+| POST | `/projects/{id}/archive` · `/restore` | Архивация |
+| GET | `/projects/{id}/stats` | Сводка |
+
+### Диалог и ходы
+
+| Метод | Путь | Описание |
+|---|---|---|
+| GET | `/projects/{id}/messages` | История (пагинация по `position`) |
+| POST | `/projects/{id}/messages` | Отправить сообщение → **202** + `run_id` |
+| GET | `/projects/{id}/active-run` | Незавершённый ход (после перезагрузки) |
+| GET | `/runs/{id}` | Состояние хода и делегирования |
+| GET | `/runs/{id}/events` | История событий (без SSE) |
+| **GET** | **`/runs/{id}/stream`** | **SSE-поток событий** |
+| POST | `/runs/{id}/cancel` | Остановить ход |
+
+### Файлы, агенты, админ-панель
+
+| Метод | Путь | Описание |
+|---|---|---|
+| POST | `/companies/{id}/files` | Загрузка (multipart) |
+| GET | `/files/{id}/download` | Временная ссылка |
+| DELETE | `/files/{id}` | Удаление |
+| GET | `/agents` | Витрина агентов (без промптов) |
+| CRUD | `/admin/agents`, `/admin/tools`, `/admin/models` | Управление |
+| CRUD | `/admin/knowledge-bases`, `/admin/documents` | Знания |
+| GET | `/admin/stats`, `/admin/audit` | Мониторинг |
+
+### Формат ошибок
+
+```json
+{ "error": { "code": "quota_exceeded", "message": "…", "details": { "limit": 20 } } }
+```
+
+| Код | HTTP | Когда |
+|---|---|---|
+| `validation_error` | 422 | Некорректные данные |
+| `authentication_error` | 401 | Нет/истёк токен |
+| `permission_denied` | 403 | Недостаточно прав |
+| `not_found` | 404 | Ресурс не найден или чужой |
+| `conflict` | 409 | Например, ход уже идёт |
+| `quota_exceeded` | 402 | Лимит тарифа |
+| `rate_limited` | 429 | Слишком часто |
+| `guardrail_violation` | 400 | Сработала защита |
+| `external_service_error` | 502 | Сбой провайдера |
+
+---
+
+## 4. Жизненный цикл хода
+
+```
+POST /projects/{id}/messages
+   │  проверка прав → лимиты тарифа → нет активного хода
+   │  сохранение Message(user) + Run(queued)
+   │  enqueue_turn(run_id)  ──────────────────┐
+   └─▶ 202 { message, run_id }                │
+                                              ▼
+                                     arq worker: process_turn
+                                              │
+   GET /runs/{id}/stream ◀────────────────────┤ TurnRunner
+        (replay + Redis pub/sub)              │  ├─ создаёт placeholder-сообщение Alex
+                                              │  ├─ собирает бизнес-контекст
+                                              │  ├─ подмешивает текст вложений
+                                              │  ├─ ConversationEngine.run_turn()
+                                              │  │    стриминг + инструменты + агенты
+                                              │  ├─ сохраняет ответ и артефакты
+                                              │  ├─ учитывает потребление
+                                              │  └─ свёртка истории, заголовок проекта
+                                              ▼
+                                     run_finished / run_failed / run_cancelled
+```
+
+Потребление учитывается в `finally`: расходы уже понесены и должны попасть
+в биллинг даже при ошибке или отмене.
+
+---
+
+## 5. Как добавить
+
+### Нового агента
+
+Кода писать не нужно. Через админ-панель `/admin/agents` или добавив запись
+в `app/ai/agents/catalog.py` (тогда он появится в новых установках).
+
+Обязательные поля: `key`, `name`, `description`, `system_prompt`, `category`.
+Описание агента важно: именно его читает Alex, выбирая исполнителя.
+
+### Новый инструмент
+
+```python
+# app/ai/tools/my_tool.py
+class MyTool(BaseTool):
+    implementation_key = "my_tool"
+
+    @property
+    def parameters_schema(self) -> dict[str, Any]:
+        return {"type": "object", "properties": {...}, "required": [...]}
+
+    async def execute(self, arguments: dict, context: ToolContext) -> ToolResult:
+        # Внешние вызовы — только через app.core.net (SSRF-guard) и с таймаутом.
+        # Ответ внешнего мира — недоверенные данные: wrap_untrusted(...)
+        return ToolResult(content=..., summary=...)
+```
+
+Зарегистрировать в `TOOL_IMPLEMENTATIONS` (`app/ai/tools/registry.py`), затем
+создать инструмент в админ-панели и подключить к агентам.
+
+### Новую модель
+
+`/admin/models`: идентификатор OpenRouter, цены за 1M токенов, лимиты.
+Модель сразу доступна для назначения агентам.
+
+### Нового AI-провайдера
+
+Реализовать протокол `LLMProvider` (`complete`, `stream`, `aclose`) и
+зарегистрировать фабрику в `app/ai/providers/registry.py`. **Важно:** в
+адаптере отбросить поля с внутренними рассуждениями модели.
+
+### Новый эндпоинт
+
+1. DTO в `app/schemas/`.
+2. Метод сервиса в `app/services/` (проверки доступа — здесь).
+3. Роут в `app/api/v1/routes/`, зарегистрировать в `router.py`.
+4. Тест на права доступа.
+
+---
+
+## 6. Миграции
+
+```bash
+make migration m="add xyz"   # автогенерация
+make migrate                 # применить
+```
+
+Правила: только через Alembic; ручной SQL в проде не выполняем; циклические
+внешние ключи создаются через `use_alter`; индексы pgvector (HNSW) создаются
+`op.execute` — Alembic их не генерирует.
+
+---
+
+## 7. Тесты, линт, типы
+
+```bash
+make test        # pytest
+make lint        # ruff check
+make format      # ruff format + автофиксы
+make typecheck   # mypy
+```
+
+Что покрыто тестами и почему — см.
+[architecture.md §12](architecture.md#12-стратегия-тестирования).
+
+Правила: набор ruff включает `S` (безопасность) и `BLE` (широкие except).
+Широкий `except Exception` допустим только там, где сбой не должен ронять ход,
+и обязательно сопровождается комментарием с обоснованием.
+
+---
+
+## 8. Локальный запуск без Docker
+
+```bash
+cd backend
+python -m venv .venv && .venv/bin/pip install -e ".[dev]"
+export DATABASE_URL=postgresql+asyncpg://raccel:raccel@localhost:5432/raccel
+export REDIS_URL=redis://localhost:6379/0
+.venv/bin/alembic upgrade head
+.venv/bin/python -m app.db.seed
+.venv/bin/uvicorn app.main:app --reload           # терминал 1
+.venv/bin/arq app.workers.worker.WorkerSettings   # терминал 2
+```
+
+Для писем в разработке SMTP не нужен: `EMAIL_BACKEND=console` печатает код
+входа в лог API.

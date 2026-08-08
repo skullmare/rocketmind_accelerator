@@ -1,0 +1,116 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * Токены темы. Светлая тема — основная (бизнес-пользователи работают днём
+ * и часто печатают документы), тёмная поддерживается через класс `.dark`.
+ */
+@layer base {
+  :root {
+    --background: 0 0% 100%;
+    --foreground: 240 6% 8%;
+    --muted: 240 5% 96%;
+    --muted-foreground: 240 4% 46%;
+    --border: 240 6% 90%;
+    --accent: 48 100% 50%;
+    --accent-foreground: 240 6% 8%;
+    --radius: 0.75rem;
+  }
+
+  .dark {
+    --background: 240 6% 5%;
+    --foreground: 0 0% 98%;
+    --muted: 240 5% 12%;
+    --muted-foreground: 240 5% 60%;
+    --border: 240 5% 18%;
+  }
+
+  * {
+    @apply border-ink-200 dark:border-ink-800;
+  }
+
+  body {
+    @apply bg-white text-ink-900 antialiased dark:bg-ink-950 dark:text-ink-50;
+    font-feature-settings: "cv11", "ss01";
+  }
+
+  /* Полоса прокрутки в стиле интерфейса, а не системная. */
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    @apply bg-transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    @apply rounded-full bg-ink-200 dark:bg-ink-800;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    @apply bg-ink-300 dark:bg-ink-700;
+  }
+
+  :focus-visible {
+    @apply outline-none ring-2 ring-brand ring-offset-2 ring-offset-white dark:ring-offset-ink-950;
+  }
+}
+
+@layer components {
+  /* Оформление markdown-ответов Alex и агентов. */
+  .prose-chat {
+    @apply text-[15px] leading-relaxed text-ink-800 dark:text-ink-100;
+  }
+  .prose-chat > * + * {
+    @apply mt-4;
+  }
+  .prose-chat h1 {
+    @apply mt-6 text-xl font-semibold text-ink-900 dark:text-white;
+  }
+  .prose-chat h2 {
+    @apply mt-6 text-lg font-semibold text-ink-900 dark:text-white;
+  }
+  .prose-chat h3 {
+    @apply mt-5 text-base font-semibold text-ink-900 dark:text-white;
+  }
+  .prose-chat ul {
+    @apply list-disc space-y-1.5 pl-5;
+  }
+  .prose-chat ol {
+    @apply list-decimal space-y-1.5 pl-5;
+  }
+  .prose-chat a {
+    @apply font-medium text-ink-900 underline decoration-brand decoration-2 underline-offset-2 dark:text-white;
+  }
+  .prose-chat strong {
+    @apply font-semibold text-ink-900 dark:text-white;
+  }
+  .prose-chat code {
+    @apply rounded bg-ink-100 px-1.5 py-0.5 font-mono text-[13px] dark:bg-ink-800;
+  }
+  .prose-chat pre {
+    @apply overflow-x-auto rounded-xl bg-ink-900 p-4 text-[13px] text-ink-50;
+  }
+  .prose-chat pre code {
+    @apply bg-transparent p-0;
+  }
+  .prose-chat blockquote {
+    @apply border-l-4 border-brand pl-4 italic text-ink-600 dark:text-ink-300;
+  }
+  .prose-chat table {
+    @apply w-full border-collapse overflow-hidden rounded-lg text-sm;
+  }
+  .prose-chat th {
+    @apply border border-ink-200 bg-ink-50 px-3 py-2 text-left font-semibold dark:border-ink-800 dark:bg-ink-900;
+  }
+  .prose-chat td {
+    @apply border border-ink-200 px-3 py-2 align-top dark:border-ink-800;
+  }
+
+  /* Каркас загрузки. */
+  .skeleton {
+    @apply relative overflow-hidden rounded-md bg-ink-100 dark:bg-ink-800;
+  }
+  .skeleton::after {
+    @apply absolute inset-0 -translate-x-full animate-shimmer bg-gradient-to-r from-transparent via-white/50 to-transparent content-[''] dark:via-white/5;
+  }
+}

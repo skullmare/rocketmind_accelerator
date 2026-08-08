@@ -1,0 +1,227 @@
+"""Маршруты проектов и диалога с Alex.
+
+Проект — это чат. Отправка сообщения не выполняет работу синхронно: она
+создаёт ход и ставит его в очередь, после чего клиент подписывается на
+SSE-поток и видит процесс в реальном времени.
+"""
+
+from __future__ import annotations
+
+from uuid import UUID
+
+from fastapi import APIRouter, Query, Request, status
+
+from app.api.deps import (
+    AuditDep,
+    CompanyAccessDep,
+    ConversationServiceDep,
+    ProjectRead,
+    ProjectServiceDep,
+    ProjectWrite,
+    RateLimiterDep,
+    SettingsDep,
+    client_ip,
+)
+from app.db.models import CompanyRole
+from app.schemas.chat import ActiveRunOut, MessageOut, SendMessageIn, SendMessageOut
+from app.schemas.workspace import (
+    ProjectCreateIn,
+    ProjectOut,
+    ProjectStatsOut,
+    ProjectSummaryOut,
+    ProjectUpdateIn,
+)
+from app.services.audit_service import AuditAction
+from app.workers.queue import enqueue_turn
+
+router = APIRouter(tags=["projects"])
+
+
+@router.post(
+    "/companies/{company_id}/projects",
+    response_model=ProjectOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_project(
+    company_id: UUID,
+    payload: ProjectCreateIn,
+    request: Request,
+    access: CompanyAccessDep,
+    projects: ProjectServiceDep,
+    conversations: ConversationServiceDep,
+    audit: AuditDep,
+) -> ProjectOut:
+    """Создаёт проект. Можно сразу отправить первое сообщение Alex."""
+    access.require(CompanyRole.member)
+
+    project = await projects.create(
+        company_id=company_id,
+        creator=access.user,
+        name=payload.name,
+        description=payload.description,
+        goal=payload.goal,
+    )
+    await audit.record(
+        AuditAction.project_created,
+        actor_user_id=access.user.id,
+        company_id=company_id,
+        target_type="project",
+        target_id=project.id,
+        ip_address=client_ip(request),
+    )
+
+    if payload.first_message:
+        _, run = await conversations.send_message(
+            project=project, author=access.user, content=payload.first_message
+        )
+        await enqueue_turn(run.id)
+
+    return ProjectOut.model_validate(project)
+
+
+@router.get("/companies/{company_id}/projects", response_model=list[ProjectSummaryOut])
+async def list_projects(
+    company_id: UUID,
+    access: CompanyAccessDep,
+    projects: ProjectServiceDep,
+    include_archived: bool = Query(default=False),
+) -> list[ProjectSummaryOut]:
+    """Проекты компании со сводкой активности."""
+    rows = await projects.list_for_company(company_id, include_archived=include_archived)
+    return [
+        ProjectSummaryOut(
+            project=ProjectOut.model_validate(row["project"]),
+            message_count=int(row["message_count"]),
+            last_activity=row["last_activity"],
+        )
+        for row in rows
+    ]
+
+
+@router.get("/projects/{project_id}", response_model=ProjectOut)
+async def get_project(context: ProjectRead) -> ProjectOut:
+    project, _ = context
+    return ProjectOut.model_validate(project)
+
+
+@router.patch("/projects/{project_id}", response_model=ProjectOut)
+async def update_project(
+    payload: ProjectUpdateIn,
+    request: Request,
+    context: ProjectWrite,
+    projects: ProjectServiceDep,
+    audit: AuditDep,
+) -> ProjectOut:
+    project, access = context
+    updated = await projects.update(project, **payload.model_dump(exclude_none=True))
+    await audit.record(
+        AuditAction.project_updated,
+        actor_user_id=access.user.id,
+        company_id=project.company_id,
+        target_type="project",
+        target_id=project.id,
+        ip_address=client_ip(request),
+    )
+    return ProjectOut.model_validate(updated)
+
+
+@router.post("/projects/{project_id}/archive", response_model=ProjectOut)
+async def archive_project(
+    request: Request, context: ProjectWrite, projects: ProjectServiceDep, audit: AuditDep
+) -> ProjectOut:
+    project, access = context
+    archived = await projects.archive(project)
+    await audit.record(
+        AuditAction.project_archived,
+        actor_user_id=access.user.id,
+        company_id=project.company_id,
+        target_type="project",
+        target_id=project.id,
+        ip_address=client_ip(request),
+    )
+    return ProjectOut.model_validate(archived)
+
+
+@router.post("/projects/{project_id}/restore", response_model=ProjectOut)
+async def restore_project(context: ProjectWrite, projects: ProjectServiceDep) -> ProjectOut:
+    project, _ = context
+    return ProjectOut.model_validate(await projects.restore(project))
+
+
+@router.get("/projects/{project_id}/stats", response_model=ProjectStatsOut)
+async def project_stats(context: ProjectRead, projects: ProjectServiceDep) -> ProjectStatsOut:
+    """Сводка проекта: сообщения, ходы, стоимость."""
+    project, _ = context
+    return ProjectStatsOut(**await projects.stats(project.id))
+
+
+# --- Диалог -----------------------------------------------------------------
+
+
+@router.get("/projects/{project_id}/messages", response_model=list[MessageOut])
+async def list_messages(
+    context: ProjectRead,
+    conversations: ConversationServiceDep,
+    limit: int = Query(default=50, ge=1, le=200),
+    before_position: int | None = Query(default=None, ge=1),
+) -> list[MessageOut]:
+    """История диалога проекта."""
+    project, _ = context
+    messages = await conversations.list_messages(
+        project.id, limit=limit, before_position=before_position
+    )
+    return [MessageOut.model_validate(message) for message in messages]
+
+
+@router.post(
+    "/projects/{project_id}/messages",
+    response_model=SendMessageOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def send_message(
+    payload: SendMessageIn,
+    request: Request,
+    context: ProjectWrite,
+    conversations: ConversationServiceDep,
+    audit: AuditDep,
+    limiter: RateLimiterDep,
+    settings: SettingsDep,
+) -> SendMessageOut:
+    """Отправляет сообщение Alex и запускает ход.
+
+    Возвращает 202: работа принята, но ещё не выполнена. Ответ появится
+    в SSE-потоке `/runs/{run_id}/stream`.
+    """
+    project, access = context
+    await limiter.enforce(f"runs:company:{project.company_id}", settings.rate_limit_runs)
+
+    message, run = await conversations.send_message(
+        project=project,
+        author=access.user,
+        content=payload.content,
+        attachment_ids=payload.attachment_ids,
+    )
+    await enqueue_turn(run.id)
+
+    await audit.record(
+        AuditAction.message_sent,
+        actor_user_id=access.user.id,
+        company_id=project.company_id,
+        target_type="project",
+        target_id=project.id,
+        ip_address=client_ip(request),
+        payload={"run_id": str(run.id), "attachments": len(payload.attachment_ids)},
+    )
+    return SendMessageOut(message=MessageOut.model_validate(message), run_id=run.id)
+
+
+@router.get("/projects/{project_id}/active-run", response_model=ActiveRunOut)
+async def active_run(context: ProjectRead, conversations: ConversationServiceDep) -> ActiveRunOut:
+    """Текущий активный ход, если он есть.
+
+    Нужен клиенту при перезагрузке страницы, чтобы заново подписаться на поток
+    незавершённого хода и не потерять ответ Alex.
+    """
+    project, _ = context
+    run = await conversations.find_active_run(project.id)
+    return ActiveRunOut(run_id=run.id if run else None, status=run.status if run else None)

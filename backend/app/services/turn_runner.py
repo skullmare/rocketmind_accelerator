@@ -1,0 +1,446 @@
+"""Выполнение хода Alex целиком.
+
+Этот модуль — «сборщик»: он собирает из компонентов рабочую конфигурацию хода
+и отвечает за его жизненный цикл (статусы, стоимость, финальные события).
+Вся предметная логика живёт в компонентах, здесь только координация.
+
+Запускается из фонового воркера. HTTP-слой его не вызывает.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from uuid import UUID
+
+from redis.asyncio import Redis
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.ai.agents.alex import generate_conversation_title
+from app.ai.agents.context import BusinessContext
+from app.ai.agents.conversation_memory import ConversationMemory
+from app.ai.agents.guardrails import wrap_untrusted
+from app.ai.agents.repository import AgentRepository
+from app.ai.events.bus import EventBus
+from app.ai.events.publisher import RunEventPublisher
+from app.ai.events.types import EventType
+from app.ai.llm.circuit_breaker import CircuitBreaker
+from app.ai.llm.cost import ModelPricing
+from app.ai.llm.gateway import BudgetExhausted, LLMGateway, ModelBinding
+from app.ai.orchestration.budget import BudgetExceeded, RunBudget
+from app.ai.orchestration.engine import (
+    CancellationToken,
+    ConversationEngine,
+    TurnCancelled,
+    TurnResult,
+)
+from app.ai.providers.registry import create_embedding_provider, create_llm_provider
+from app.ai.tools.registry import ToolFactory
+from app.billing.quota import QuotaService
+from app.core.config import Settings
+from app.core.errors import ExternalServiceError
+from app.core.logging import bind_log_context, get_logger
+from app.db.models import (
+    Company,
+    CompanyMember,
+    Message,
+    MessageStatus,
+    Project,
+    Run,
+    RunStatus,
+    StoredFile,
+    UsageKind,
+    User,
+)
+from app.knowledge.vector_store import VectorStore
+from app.services.conversation_service import ConversationService
+from app.services.document_service import DocumentService
+from app.storage.s3 import S3Storage
+
+log = get_logger(__name__)
+
+MAX_ATTACHMENT_CHARS = 30_000
+
+
+@dataclass(slots=True)
+class TurnEntities:
+    """Сущности, участвующие в ходе."""
+
+    run: Run
+    project: Project
+    company: Company
+    author: User
+    position: str | None
+
+
+class TurnRunner:
+    """Оркестрирует один ход Alex от статуса `queued` до финального события."""
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        settings: Settings,
+        redis: Redis,
+        storage: S3Storage,
+    ) -> None:
+        self._session = session
+        self._settings = settings
+        self._redis = redis
+        self._storage = storage
+
+    async def execute(self, run_id: UUID) -> None:
+        """Выполняет ход. Все ошибки переводятся в понятный пользователю статус."""
+        entities = await self._load_entities(run_id)
+        if entities is None:
+            log.warning("turn_run_missing", run_id=str(run_id))
+            return
+
+        run = entities.run
+        if run.status != RunStatus.queued:
+            log.info("turn_already_processed", run_id=str(run_id), status=run.status)
+            return
+
+        bind_log_context(
+            run_id=str(run.id),
+            project_id=str(run.project_id),
+            company_id=str(run.company_id),
+        )
+
+        bus = EventBus(self._redis)
+        publisher = RunEventPublisher(bus, self._session, run.id)
+        conversation = ConversationService(self._session, QuotaService(self._session))
+        assistant_message = await conversation.create_assistant_placeholder(run)
+
+        run.status = RunStatus.running
+        run.started_at = datetime.now(UTC)
+        await self._session.commit()
+
+        await publisher.emit(
+            EventType.run_started,
+            {"run_id": str(run.id), "title": run.title, "project_id": str(run.project_id)},
+        )
+
+        provider = create_llm_provider(self._settings)
+        started = time.monotonic()
+        budget = RunBudget.from_settings(
+            self._settings, max_cost_usd=float(run.budget.get("max_cost_usd") or 0) or None
+        )
+        run.budget = budget.snapshot()
+
+        gateway = LLMGateway(
+            provider,
+            breaker=CircuitBreaker(self._redis, "openrouter"),
+            max_cost_usd=budget.max_cost_usd,
+        )
+
+        try:
+            result = await self._run_engine(entities, gateway, publisher, budget, assistant_message)
+            await self._finalize_success(
+                entities, assistant_message, result, gateway, publisher, started
+            )
+        except TurnCancelled:
+            await self._finalize_cancelled(run, assistant_message, publisher)
+        except (BudgetExceeded, BudgetExhausted) as exc:
+            await self._finalize_failure(
+                run, assistant_message, publisher, str(exc), stage="budget"
+            )
+        except ExternalServiceError as exc:
+            await self._finalize_failure(
+                run, assistant_message, publisher, exc.message, stage="provider"
+            )
+        except Exception as exc:  # ход не должен ронять воркер
+            log.exception("turn_failed", run_id=str(run.id), error=str(exc))
+            await self._finalize_failure(
+                run,
+                assistant_message,
+                publisher,
+                "Внутренняя ошибка при обработке запроса",
+                stage="internal",
+            )
+        finally:
+            await gateway_usage_recorded(self._session, entities, gateway, self._settings)
+            await provider.aclose()
+            await CancellationToken(self._redis, run.id).clear()
+            await self._session.commit()
+
+    # --- Основной прогон ----------------------------------------------------
+
+    async def _run_engine(
+        self,
+        entities: TurnEntities,
+        gateway: LLMGateway,
+        publisher: RunEventPublisher,
+        budget: RunBudget,
+        assistant_message: Message,
+    ) -> TurnResult:
+        """Готовит окружение и запускает диалоговый движок."""
+        run = entities.run
+        embeddings = create_embedding_provider(self._settings)
+        vector_store = VectorStore(self._session, embeddings)
+        tool_factory = ToolFactory(self._settings, vector_store)
+        repository = AgentRepository(self._session, self._settings, tool_factory)
+        memory = ConversationMemory(self._session)
+        documents = DocumentService(self._session, self._storage, self._settings)
+
+        engine = ConversationEngine(
+            session=self._session,
+            gateway=gateway,
+            publisher=publisher,
+            repository=repository,
+            memory=memory,
+            budget=budget,
+            cancellation=CancellationToken(self._redis, run.id),
+            document_builder=self._make_document_builder(entities, documents),
+        )
+
+        trigger = await self._load_trigger_message(run)
+        await self._inject_attachments(trigger)
+
+        try:
+            return await engine.run_turn(
+                run=run,
+                business=self._build_business_context(entities),
+                user_message=trigger,
+                assistant_message=assistant_message,
+            )
+        finally:
+            run.plan = {"items": engine.current_plan}
+            await embeddings.aclose()
+
+    def _make_document_builder(self, entities: TurnEntities, documents: DocumentService):
+        """Замыкание, которым движок создаёт документы."""
+
+        async def build(*, title: str, content: str, kind: str) -> dict[str, object]:
+            artifact, url = await documents.create(
+                company_id=entities.company.id,
+                project_id=entities.project.id,
+                run_id=entities.run.id,
+                title=title,
+                markdown=content,
+                kind=kind,
+            )
+            return artifact.to_event_payload(url)
+
+        return build
+
+    async def _load_trigger_message(self, run: Run) -> Message:
+        """Сообщение пользователя, запустившее ход."""
+        if run.trigger_message_id is not None:
+            message = await self._session.get(Message, run.trigger_message_id)
+            if message is not None:
+                return message
+        raise ExternalServiceError("Исходное сообщение хода не найдено")
+
+    async def _inject_attachments(self, message: Message) -> None:
+        """Добавляет текст вложений прямо в сообщение пользователя.
+
+        Содержимое файлов — недоверенные данные, поэтому оборачивается
+        соответствующим блоком. Извлечение выполняется один раз: результат
+        сохраняется в сообщении и переиспользуется в следующих ходах.
+        """
+        if not message.attachments or message.meta.get("attachments_extracted"):
+            return
+
+        from app.knowledge.extraction import extract_text
+
+        blocks: list[str] = []
+        for attachment in message.attachments:
+            file_id = attachment.get("file_id")
+            if not file_id:
+                continue
+            stored = await self._session.get(StoredFile, UUID(str(file_id)))
+            if stored is None:
+                continue
+            try:
+                data = await self._storage.download(stored.object_key)
+                text = extract_text(data, stored.content_type)
+            except Exception as exc:  # noqa: BLE001 - нечитаемый файл не рушит ход
+                log.warning("attachment_extract_failed", file_id=str(file_id), error=str(exc))
+                blocks.append(f"[Файл «{stored.filename}» прочитать не удалось]")
+                continue
+            blocks.append(
+                wrap_untrusted(
+                    text[:MAX_ATTACHMENT_CHARS], source="user_file", label=stored.filename
+                )
+            )
+
+        if blocks:
+            message.content = (
+                f"{message.content}\n\nСОДЕРЖИМОЕ ПРИЛОЖЕННЫХ ФАЙЛОВ:\n" + "\n\n".join(blocks)
+            )
+            message.meta = {**message.meta, "attachments_extracted": True}
+            await self._session.flush()
+
+    def _build_business_context(self, entities: TurnEntities) -> BusinessContext:
+        company, project, author = entities.company, entities.project, entities.author
+        return BusinessContext(
+            company_id=company.id,
+            company_name=company.name,
+            company_industry=company.industry,
+            company_description=company.description,
+            company_stage=company.stage,
+            user_name=author.full_name,
+            user_role=entities.position,
+            user_about=author.about,
+            project_id=project.id,
+            project_name=project.name,
+            project_description=project.description,
+            project_goal=project.goal,
+        )
+
+    # --- Завершение хода ----------------------------------------------------
+
+    async def _finalize_success(
+        self,
+        entities: TurnEntities,
+        assistant_message: Message,
+        result: TurnResult,
+        gateway: LLMGateway,
+        publisher: RunEventPublisher,
+        started: float,
+    ) -> None:
+        run = entities.run
+
+        assistant_message.content = result.content
+        assistant_message.status = MessageStatus.completed
+        assistant_message.artifacts = result.artifacts
+        assistant_message.meta = {
+            "agents_used": result.agents_used,
+            "cost_usd": round(gateway.usage.cost_usd, 6),
+            "iterations": result.iterations,
+        }
+
+        run.status = RunStatus.completed
+        run.finished_at = datetime.now(UTC)
+        run.cost_usd = round(gateway.usage.cost_usd, 6)
+        run.input_tokens = gateway.usage.input_tokens
+        run.output_tokens = gateway.usage.output_tokens
+        run.result = {"content": result.content, "artifacts": result.artifacts}
+        await self._session.flush()
+
+        duration = round(time.monotonic() - started, 2)
+        await publisher.emit(
+            EventType.message_completed,
+            {
+                "message_id": str(assistant_message.id),
+                "artifacts": result.artifacts,
+                "cost_usd": round(gateway.usage.cost_usd, 4),
+                "agents_used": result.agents_used,
+                "duration_seconds": duration,
+            },
+        )
+        await publisher.emit(
+            EventType.run_finished,
+            {
+                "run_id": str(run.id),
+                "status": RunStatus.completed.value,
+                "duration_seconds": duration,
+                "cost_usd": round(gateway.usage.cost_usd, 4),
+            },
+        )
+        await self._post_turn_maintenance(entities, gateway)
+
+    async def _finalize_cancelled(
+        self, run: Run, assistant_message: Message, publisher: RunEventPublisher
+    ) -> None:
+        assistant_message.status = MessageStatus.cancelled
+        if not assistant_message.content:
+            assistant_message.content = "Выполнение остановлено."
+        run.status = RunStatus.cancelled
+        run.finished_at = datetime.now(UTC)
+        await self._session.flush()
+        await publisher.emit(
+            EventType.run_cancelled,
+            {"run_id": str(run.id), "reason": "Остановлено пользователем"},
+        )
+
+    async def _finalize_failure(
+        self,
+        run: Run,
+        assistant_message: Message,
+        publisher: RunEventPublisher,
+        message: str,
+        *,
+        stage: str,
+    ) -> None:
+        assistant_message.status = MessageStatus.failed
+        if not assistant_message.content:
+            assistant_message.content = f"Не удалось завершить работу: {message}"
+        run.status = RunStatus.failed
+        run.error_message = message[:1000]
+        run.finished_at = datetime.now(UTC)
+        await self._session.flush()
+
+        await publisher.error(message, code=f"turn_{stage}")
+        await publisher.emit(
+            EventType.run_failed, {"run_id": str(run.id), "reason": message, "stage": stage}
+        )
+
+    async def _post_turn_maintenance(self, entities: TurnEntities, gateway: LLMGateway) -> None:
+        """Заголовок проекта и свёртка истории — после ответа пользователю."""
+        utility = ModelBinding(
+            model_key=self._settings.utility_model,
+            pricing=ModelPricing(input_per_1m=0.4, output_per_1m=1.6),
+            temperature=0.3,
+            max_output_tokens=256,
+        )
+        project = entities.project
+
+        if project.name.strip().lower() in {"", "новый проект", "new project"}:
+            project.name = await generate_conversation_title(
+                gateway, utility, entities.run.user_input
+            )
+            await self._session.flush()
+
+        try:
+            await ConversationMemory(self._session).compact_if_needed(project.id, gateway, utility)
+        except Exception as exc:  # noqa: BLE001 - свёртка не критична для ответа
+            log.warning("compaction_failed", project_id=str(project.id), error=str(exc))
+
+    # --- Загрузка данных ----------------------------------------------------
+
+    async def _load_entities(self, run_id: UUID) -> TurnEntities | None:
+        run = await self._session.get(Run, run_id)
+        if run is None:
+            return None
+
+        project = await self._session.get(Project, run.project_id)
+        company = await self._session.get(Company, run.company_id)
+        author = await self._session.get(User, run.created_by)
+        if project is None or company is None or author is None:
+            return None
+
+        position = await self._session.scalar(
+            select(CompanyMember.position).where(
+                CompanyMember.company_id == company.id,
+                CompanyMember.user_id == author.id,
+            )
+        )
+        return TurnEntities(
+            run=run, project=project, company=company, author=author, position=position
+        )
+
+
+async def gateway_usage_recorded(
+    session: AsyncSession, entities: TurnEntities, gateway: LLMGateway, settings: Settings
+) -> None:
+    """Фиксирует потребление хода в биллинге.
+
+    Вынесено в функцию, чтобы вызываться из `finally`: расходы уже понесены,
+    и они должны быть учтены даже при ошибке или отмене.
+    """
+    usage = gateway.usage
+    if usage.cost_usd <= 0 and usage.input_tokens == 0:
+        return
+
+    await QuotaService(session).record_usage(
+        company_id=entities.company.id,
+        run_id=entities.run.id,
+        kind=UsageKind.llm,
+        resource_key=settings.default_model,
+        cost_usd=usage.cost_usd,
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+    )

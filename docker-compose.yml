@@ -1,0 +1,109 @@
+# ---------------------------------------------------------------------------
+# R-Accelerator — окружение разработки.
+#
+# Пять сервисов: PostgreSQL с pgvector, Redis, API, фоновый воркер и frontend.
+# Векторная БД отдельно не поднимается: эмбеддинги живут в том же PostgreSQL,
+# что и остальные данные, — меньше сервисов, один бэкап, одни права доступа.
+# ---------------------------------------------------------------------------
+
+name: raccelerator
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-raccel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-raccel}
+      POSTGRES_DB: ${POSTGRES_DB:-raccel}
+      # Ускоряет запуск и не влияет на прод-настройки.
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-raccel} -d ${POSTGRES_DB:-raccel}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: >
+      redis-server
+      --appendonly yes
+      --maxmemory 512mb
+      --maxmemory-policy noeviction
+    volumes:
+      - redis-data:/data
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file: [.env]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-raccel}:${POSTGRES_PASSWORD:-raccel}@postgres:5432/${POSTGRES_DB:-raccel}
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    ports:
+      - "8000:8000"
+    volumes:
+      # В разработке код монтируется для горячей перезагрузки.
+      - ./backend/app:/app/app:ro
+    command: >
+      sh -c "alembic upgrade head &&
+             python -m app.db.seed &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file: [.env]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-raccel}:${POSTGRES_PASSWORD:-raccel}@postgres:5432/${POSTGRES_DB:-raccel}
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      api: {condition: service_started}
+    volumes:
+      - ./backend/app:/app/app:ro
+    # Ходы агентов выполняются здесь: они длятся минуты и не должны
+    # блокировать веб-процесс.
+    command: ["arq", "app.workers.worker.WorkerSettings"]
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: development
+    restart: unless-stopped
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+      WATCHPACK_POLLING: "true"
+    depends_on: [api]
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./frontend/src:/app/src
+      - ./frontend/public:/app/public
+    command: ["npm", "run", "dev"]
+
+volumes:
+  postgres-data:
+  redis-data:

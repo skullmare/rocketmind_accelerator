@@ -1,0 +1,85 @@
+# ---------------------------------------------------------------------------
+# Production-оверлей. Запуск:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#
+# Отличия от разработки:
+#   * нет монтирования исходников и hot-reload;
+#   * несколько воркеров uvicorn;
+#   * порты БД и Redis не публикуются наружу;
+#   * миграции выполняются отдельным одноразовым сервисом, а не при старте
+#     каждого инстанса API — иначе несколько реплик начнут мигрировать разом;
+#   * перед API стоит nginx с TLS и правильной обработкой SSE.
+# ---------------------------------------------------------------------------
+
+services:
+  postgres:
+    ports: []
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    deploy:
+      resources:
+        limits: {memory: 2G}
+
+  redis:
+    ports: []
+    deploy:
+      resources:
+        limits: {memory: 768M}
+
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file: [.env]
+    restart: "no"
+    depends_on:
+      postgres: {condition: service_healthy}
+    command: sh -c "alembic upgrade head && python -m app.db.seed"
+
+  api:
+    volumes: []
+    ports: []
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+    command: >
+      uvicorn app.main:app
+      --host 0.0.0.0 --port 8000
+      --workers 4
+      --proxy-headers --forwarded-allow-ips '*'
+      --timeout-keep-alive 65
+    deploy:
+      resources:
+        limits: {memory: 2G}
+
+  worker:
+    volumes: []
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+    deploy:
+      replicas: 2
+      resources:
+        limits: {memory: 2G}
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: production
+    volumes: []
+    ports: []
+    command: ["node", "server.js"]
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on: [api, frontend]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./infra/nginx/certs:/etc/nginx/certs:ro

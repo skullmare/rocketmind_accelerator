@@ -1,0 +1,240 @@
+/**
+ * Типы предметной области, отражающие контракт backend.
+ *
+ * Держатся в одном файле намеренно: это граница между системами, и любое
+ * расхождение с API должно быть заметно в одном месте.
+ */
+
+export type CompanyRole = "owner" | "admin" | "member" | "viewer";
+
+export interface User {
+  id: string;
+  email: string;
+  full_name: string | null;
+  about: string | null;
+  avatar_url: string | null;
+  locale: string;
+  is_platform_admin: boolean;
+  onboarding_completed: boolean;
+  created_at: string;
+}
+
+export interface Company {
+  id: string;
+  name: string;
+  slug: string;
+  industry: string | null;
+  website: string | null;
+  size: string | null;
+  stage: string | null;
+  description: string | null;
+  created_at: string;
+}
+
+export interface CompanyWithRole {
+  company: Company;
+  role: CompanyRole;
+}
+
+export interface Member {
+  id: string;
+  role: CompanyRole;
+  position: string | null;
+  user: User;
+}
+
+export interface Project {
+  id: string;
+  company_id: string;
+  name: string;
+  description: string | null;
+  goal: string | null;
+  status: "active" | "archived";
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectSummary {
+  project: Project;
+  message_count: number;
+  last_activity: string;
+}
+
+export type MessageRole = "user" | "assistant" | "system";
+export type MessageStatus = "pending" | "streaming" | "completed" | "failed" | "cancelled";
+
+export interface Attachment {
+  file_id: string;
+  filename: string;
+  content_type: string;
+  size_bytes?: string;
+}
+
+export interface Artifact {
+  artifact_id: string;
+  kind: string;
+  title: string;
+  download_url?: string;
+  size_bytes?: number;
+}
+
+export interface Message {
+  id: string;
+  role: MessageRole;
+  content: string;
+  status: MessageStatus;
+  position: number;
+  attachments: Attachment[];
+  artifacts: Artifact[];
+  meta: {
+    agents_used?: string[];
+    cost_usd?: number;
+    iterations?: number;
+  };
+  run_id: string | null;
+  created_at: string;
+}
+
+export type RunStatus =
+  | "queued"
+  | "planning"
+  | "running"
+  | "synthesizing"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "timed_out";
+
+export interface Run {
+  id: string;
+  project_id: string;
+  title: string;
+  status: RunStatus;
+  plan: { items?: PlanItem[] };
+  cost_usd: number;
+  error_message: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+}
+
+export interface PlanItem {
+  id: string;
+  title: string;
+  status: "pending" | "in_progress" | "done" | "skipped";
+}
+
+export interface RunStep {
+  id: string;
+  step_key: string;
+  agent_key: string;
+  objective: string;
+  status: "pending" | "running" | "completed" | "failed" | "skipped";
+  summary: string | null;
+  wave: number;
+  cost_usd: number;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface AgentProfile {
+  key: string;
+  name: string;
+  description: string;
+  category: string;
+  capabilities: string[];
+  avatar_url: string | null;
+  avatar_thinking_url: string | null;
+  accent_color: string | null;
+  is_active: boolean;
+}
+
+export interface StoredFile {
+  id: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  project_id: string | null;
+  is_generated: boolean;
+  scan_status: string;
+  created_at: string;
+}
+
+export interface Usage {
+  plan: string;
+  limits: {
+    max_projects: number;
+    max_members: number;
+    max_runs_per_month: number;
+    max_cost_usd_per_month: number;
+    max_cost_usd_per_run: number;
+    max_storage_mb: number;
+    max_parallel_runs: number;
+  };
+  runs_this_month: number;
+  runs_left: number;
+  cost_this_month_usd: number;
+  budget_left_usd: number;
+  projects: number;
+  storage_mb: number;
+}
+
+// --- События процесса работы агентов ---------------------------------------
+
+export type RunEventType =
+  | "run_started"
+  | "run_finished"
+  | "run_failed"
+  | "run_cancelled"
+  | "message_started"
+  | "message_delta"
+  | "message_completed"
+  | "thinking_started"
+  | "planning"
+  | "plan_ready"
+  | "plan_updated"
+  | "delegation_started"
+  | "delegation_finished"
+  | "agent_started"
+  | "progress"
+  | "result"
+  | "agent_finished"
+  | "tool_started"
+  | "tool_finished"
+  | "knowledge_searched"
+  | "artifact_ready"
+  | "budget_warning"
+  | "error"
+  | "heartbeat";
+
+export interface RunEvent {
+  seq: number;
+  type: RunEventType;
+  run_id: string;
+  step_key: string | null;
+  agent_key: string | null;
+  payload: Record<string, unknown>;
+  ts: string;
+}
+
+/** Состояние одного работающего агента для панели активности. */
+export interface AgentActivity {
+  stepKey: string;
+  agentKey: string;
+  agentName: string;
+  objective: string;
+  status: "running" | "completed" | "failed" | "skipped";
+  summary?: string;
+  durationSeconds?: number;
+  tools: ToolActivity[];
+  startedAt: number;
+}
+
+export interface ToolActivity {
+  toolKey: string;
+  toolName: string;
+  status: "running" | "ok" | "failed" | "timeout";
+  query?: string;
+  summary?: string;
+  sources?: { title: string; url: string }[];
+}

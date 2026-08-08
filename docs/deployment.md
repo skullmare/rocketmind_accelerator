@@ -1,0 +1,254 @@
+# Развёртывание R-Accelerator
+
+Linux · Docker Compose · PostgreSQL 16 + pgvector · Redis 7 · nginx
+
+---
+
+## 1. Состав системы
+
+| Сервис | Образ / сборка | Назначение | Порт |
+|---|---|---|---|
+| `postgres` | `pgvector/pgvector:pg16` | Данные и векторный индекс | 5432 (внутр.) |
+| `redis` | `redis:7-alpine` | Очередь, pub/sub для SSE, лимиты | 6379 (внутр.) |
+| `api` | `./backend` | FastAPI | 8000 |
+| `worker` | `./backend` | arq: ходы Alex, индексация документов | — |
+| `frontend` | `./frontend` | Next.js | 3000 |
+| `nginx` | `nginx:1.27-alpine` | TLS, маршрутизация, SSE (только prod) | 80/443 |
+
+`api` и `worker` собираются из одного образа с разными командами: общий код,
+общие модели, разный профиль нагрузки.
+
+---
+
+## 2. Быстрый старт (разработка)
+
+```bash
+git clone <repo> && cd rocketmind_accelerator
+make setup            # создаст .env из .env.example
+# заполните OPENROUTER_API_KEY, EMBEDDING_API_KEY, PERPLEXITY_API_KEY, S3_*
+make up               # соберёт и поднимет всё окружение
+```
+
+При старте `api` сам применяет миграции и выполняет сидирование
+(32 специализированных агента + Alex, инструменты, модели, глобальная база
+знаний).
+
+* Приложение: <http://localhost:3000>
+* Схема API: <http://localhost:8000/docs>
+
+Первый вход: введите email, указанный в `BOOTSTRAP_ADMIN_EMAIL`, — этот
+пользователь получит права администратора платформы. Код входа в режиме
+разработки печатается в лог: `docker compose logs -f api`.
+
+### Полезные команды
+
+```bash
+make logs        # логи всех сервисов
+make ps          # состояние
+make migrate     # применить миграции
+make seed        # повторное сидирование (идемпотентно)
+make psql        # консоль PostgreSQL
+make test        # тесты backend
+make backup      # дамп БД в ./backups
+make down        # остановить
+```
+
+---
+
+## 3. Переменные окружения
+
+Полный список с комментариями — в `.env.example`. Обязательные для работы:
+
+| Переменная | Назначение |
+|---|---|
+| `JWT_SECRET` | Подпись токенов. `openssl rand -hex 32` |
+| `SECRET_ENCRYPTION_KEY` | Шифрование секретов интеграций (Fernet) |
+| `DATABASE_URL` | `postgresql+asyncpg://…` |
+| `REDIS_URL` | `redis://redis:6379/0` |
+| `OPENROUTER_API_KEY` | Доступ к моделям |
+| `EMBEDDING_API_KEY` | Эмбеддинги для баз знаний |
+| `PERPLEXITY_API_KEY` | Инструмент WebSearch |
+| `S3_*` | Хранилище Timeweb |
+| `NEXT_PUBLIC_API_URL` | Адрес API для браузера (вшивается при сборке) |
+
+### Что обязательно изменить перед production
+
+```bash
+APP_ENV=production
+DEBUG=false
+COOKIE_SECURE=true                       # куки только по HTTPS
+CORS_ORIGINS=https://app.rocketmin.ai    # без "*", точный список
+FRONTEND_URL=https://app.rocketmin.ai
+EMAIL_BACKEND=smtp                       # иначе коды входа не дойдут
+LOG_LEVEL=INFO
+```
+
+В production схема API (`/docs`, `/openapi.json`) не публикуется — это
+поведение включается автоматически при `APP_ENV=production`.
+
+---
+
+## 4. Production
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# либо
+make prod-up
+```
+
+Отличия production-конфигурации:
+
+* миграции выполняет одноразовый сервис `migrate`, а не каждый инстанс API
+  (иначе несколько реплик начнут мигрировать одновременно);
+* `api` запускается с 4 воркерами uvicorn, `worker` — в 2 репликах;
+* порты PostgreSQL и Redis наружу не публикуются;
+* frontend работает из `standalone`-сборки без исходников;
+* перед приложением стоит nginx с TLS.
+
+### TLS
+
+Положите сертификаты в `infra/nginx/certs/`:
+
+```
+infra/nginx/certs/fullchain.pem
+infra/nginx/certs/privkey.pem
+```
+
+Например, через certbot:
+
+```bash
+certbot certonly --standalone -d app.rocketmin.ai
+cp /etc/letsencrypt/live/app.rocketmin.ai/{fullchain,privkey}.pem infra/nginx/certs/
+```
+
+### Настройка nginx для SSE
+
+Самая частая ошибка при развёртывании подобных систем — буферизация потока
+событий: пользователь не видит работу агентов или видит её рывками в конце.
+В `infra/nginx/nginx.conf` для маршрута `/api/v1/runs/*/stream` уже заданы:
+
+```nginx
+proxy_buffering off;
+proxy_cache off;
+gzip off;
+proxy_read_timeout 3700s;   # ход может идти минутами
+```
+
+Если ставите свой прокси — перенесите эти настройки.
+
+---
+
+## 5. Масштабирование
+
+| Симптом | Что делать |
+|---|---|
+| Ходы стоят в очереди | Увеличить реплики `worker` (задачи независимы) |
+| Медленный API при активных SSE | Увеличить реплики `api`; Redis pub/sub уже рассчитан на несколько инстансов |
+| Тяжёлые запросы к БД | Добавить реплику для чтения, увеличить `DB_POOL_SIZE` |
+| Медленный поиск по знаниям | Проверить HNSW-индекс; при больших объёмах вынести `VectorStore` |
+| Упирается в лимиты провайдера | Распределить агентов по разным моделям в админ-панели |
+
+Инстансы API и воркеры не хранят состояние — горизонтальное масштабирование
+не требует изменений в коде.
+
+---
+
+## 6. Резервное копирование
+
+```bash
+make backup      # ./backups/raccel-YYYYmmdd-HHMMSS.sql.gz
+```
+
+Рекомендуемая политика:
+
+| Что | Как | Периодичность | Хранение |
+|---|---|---|---|
+| PostgreSQL | `pg_dump` в S3 | Ежедневно | 30 дней |
+| S3-бакет | Версионирование объектов | Постоянно | 90 дней |
+| Redis | Не бэкапится | — | Данные восстановимы |
+
+Redis намеренно не резервируется: в нём только очередь, кэш и pub/sub.
+Все события ходов лежат в PostgreSQL, поэтому потеря Redis не теряет историю.
+
+Проверка восстановления:
+
+```bash
+gunzip -c backups/raccel-20260808-120000.sql.gz | \
+  docker compose exec -T postgres psql -U raccel -d raccel
+```
+
+---
+
+## 7. Мониторинг
+
+| Проверка | Endpoint | Ожидание |
+|---|---|---|
+| Живость API | `GET /health` | `200 {"status":"ok"}` |
+| Готовность | `GET /health/ready` | `200`; `503` если БД или Redis недоступны |
+| Показатели платформы | `GET /api/v1/admin/stats` | Требует прав администратора |
+
+Логи — JSON в stdout (собираются любым агрегатором). Ключевые события:
+
+| Событие | Смысл |
+|---|---|
+| `llm_call` / `llm_stream` | Модель, токены, стоимость, длительность |
+| `turn_failed` | Ход завершился ошибкой |
+| `circuit_breaker_opened` | Провайдер недоступен, вызовы отклоняются |
+| `rate_limit_unavailable` | Redis недоступен, лимиты временно не применяются |
+| `agent_output_leak_blocked` | Сработала защита от утечки в ответе агента |
+
+На что настроить оповещения: доля `turn_failed` за час, открытие circuit
+breaker, приближение месячных расходов к бюджету, `503` на `/health/ready`.
+
+---
+
+## 8. Обновление версии
+
+```bash
+git pull
+docker compose -f docker-compose.yml -f docker-compose.prod.yml build
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+```
+
+Сервис `migrate` применит миграции до старта API. Порядок безопасен, если
+миграции обратно совместимы (добавление колонок и таблиц). Для несовместимых
+изменений используйте двухшаговую схему: сначала добавить новое, выкатить код,
+затем удалить старое отдельным релизом.
+
+Откат:
+
+```bash
+docker compose exec api alembic downgrade -1
+```
+
+---
+
+## 9. Диагностика
+
+| Симптом | Причина | Решение |
+|---|---|---|
+| Ход висит в `queued` | Воркер не запущен | `docker compose ps worker`, `logs worker` |
+| Нет событий в чате | Буферизация SSE на прокси | Проверить `proxy_buffering off` |
+| `502` на запросах к модели | Нет `OPENROUTER_API_KEY` или открыт circuit breaker | Проверить ключ и логи `circuit_breaker_opened` |
+| Не приходят коды входа | `EMAIL_BACKEND=console` | Переключить на `smtp` и задать `SMTP_*` |
+| Документы не индексируются | Воркер не работает или неподдерживаемый формат | Статус документа в админ-панели, `logs worker` |
+| Ошибка pgvector при миграции | Расширение недоступно | Использовать образ `pgvector/pgvector:pg16` |
+| 401 сразу после входа | `COOKIE_SECURE=true` без HTTPS | Выключить в разработке |
+| CORS-ошибки в браузере | Неверный `CORS_ORIGINS` | Указать точный origin фронтенда |
+
+---
+
+## 10. Чек-лист перед запуском в production
+
+- [ ] Сгенерированы `JWT_SECRET` и `SECRET_ENCRYPTION_KEY`
+- [ ] `APP_ENV=production`, `DEBUG=false`, `COOKIE_SECURE=true`
+- [ ] `CORS_ORIGINS` — точный список доменов
+- [ ] Настроен SMTP, письма доходят
+- [ ] TLS-сертификаты на месте, HTTP редиректит на HTTPS
+- [ ] Порты PostgreSQL и Redis не опубликованы наружу
+- [ ] Настроены ежедневные бэкапы и проверено восстановление
+- [ ] Включено версионирование S3-бакета, публичный доступ закрыт
+- [ ] Проверены лимиты запусков и бюджеты в тарифах
+- [ ] Настроены оповещения мониторинга
+- [ ] `BOOTSTRAP_ADMIN_EMAIL` указывает на реальный адрес администратора
+- [ ] Пройден сценарий: вход → онбординг → сообщение Alex → делегирование → документ
