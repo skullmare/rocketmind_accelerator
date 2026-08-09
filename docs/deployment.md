@@ -431,6 +431,7 @@ docker compose exec api alembic downgrade -1
 |---|---|---|
 | Ход висит в `queued` | Воркер не запущен | `docker compose ps worker`, `logs worker` |
 | Нет событий в чате | Буферизация SSE на прокси | Проверить `proxy_buffering off` |
+| Этапы работы Alex видны не всегда, ответ появляется после перезагрузки | В потоке нет `run_started` и `message_started` (поток начинается с `seq 3`): события уходили в Redis до коммита | Обновиться; проверить по `sse_stream_closed` в логах api — `events_sent` и `reason` |
 | `502` на запросах к модели | Нет `ROUTERAI_API_KEY` или открыт circuit breaker | Проверить ключ и логи `circuit_breaker_opened` |
 | Не приходят коды входа | `EMAIL_BACKEND=console` | Переключить на `smtp` и задать `SMTP_*` |
 | Документы не индексируются | Воркер не работает или неподдерживаемый формат | Статус документа в админ-панели, `logs worker` |

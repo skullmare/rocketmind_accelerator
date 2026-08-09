@@ -10,6 +10,8 @@ from typing import Any
 
 import pytest
 
+from app.ai.events.bus import EventBus
+from app.ai.events.types import EventType
 from app.api.v1.routes.runs import stream_run
 from app.db.models.enums import RunStatus
 
@@ -95,3 +97,62 @@ async def test_subscription_is_closed_when_replay_fails() -> None:
         )
 
     assert bus.subscription.closed is True
+
+
+# --- Инвариант доставки -----------------------------------------------------
+
+
+class _OrderedSessionStub:
+    """Сессия, которая записывает порядок обращений к ней."""
+
+    def __init__(self, calls: list[str]) -> None:
+        self.calls = calls
+
+    async def execute(self, statement: Any) -> _ResultStub:
+        return _ResultStub()
+
+    def add(self, instance: Any) -> None:
+        self.calls.append("add")
+
+    async def flush(self) -> None:
+        self.calls.append("flush")
+
+    async def commit(self) -> None:
+        self.calls.append("commit")
+
+
+class _ResultStub:
+    def scalar_one_or_none(self) -> int:
+        return 1
+
+
+class _RedisStub:
+    def __init__(self, calls: list[str]) -> None:
+        self.calls = calls
+
+    async def publish(self, channel: str, data: str) -> None:
+        self.calls.append("fanout")
+
+
+async def test_event_reaches_database_before_redis() -> None:
+    """Событие коммитится до рассылки в Redis.
+
+    Регрессия production: ход идёт в одной транзакции, а `flush` виден только
+    внутри неё — для соединения, держащего SSE, таблица событий во время хода
+    была пуста. Догон возвращал ноль строк, поток жил на одном pub/sub, и всё
+    опубликованное до подписки пропадало. Так терялись `run_started` и
+    `message_started`: без `message_id` из второго интерфейс не создавал пузырь
+    ответа, и ответ появлялся только после перезагрузки страницы.
+    """
+    calls: list[str] = []
+    bus = EventBus(_RedisStub(calls))  # type: ignore[arg-type]
+
+    await bus.publish(
+        _OrderedSessionStub(calls),  # type: ignore[arg-type]
+        run_id=uuid.uuid4(),
+        event_type=EventType.run_started,
+        payload={"run_id": str(uuid.uuid4())},
+    )
+
+    assert "flush" not in calls, "flush недостаточно: другая сессия строку не увидит"
+    assert calls.index("commit") < calls.index("fanout")
