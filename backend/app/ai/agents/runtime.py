@@ -245,6 +245,7 @@ class AgentRuntime:
         await self._publisher.emit(
             EventType.tool_started,
             {
+                "call_id": call.id,
                 "step_key": task.step_key,
                 "agent_key": definition.key,
                 "tool_key": call.name,
@@ -276,6 +277,7 @@ class AgentRuntime:
         await self._publisher.emit(
             EventType.tool_finished,
             {
+                "call_id": call.id,
                 "step_key": task.step_key,
                 "agent_key": definition.key,
                 "tool_key": call.name,

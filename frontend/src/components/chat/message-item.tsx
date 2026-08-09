@@ -7,23 +7,29 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { ArtifactCard } from "@/components/chat/artifact-card";
+import { Timeline } from "@/components/chat/timeline";
 import { AgentAvatar } from "@/components/ui/agent-avatar";
 import { Badge } from "@/components/ui/badge";
-import type { Message } from "@/lib/types";
+import type { Message, TimelineNode } from "@/lib/types";
 import { cn, formatCost, formatRelative } from "@/lib/utils";
 
 export function MessageItem({
   message,
-  streamingContent,
+  timeline,
+  streaming = false,
 }: {
   message: Message;
-  /** Текст, накопленный из SSE, пока ответ ещё генерируется. */
-  streamingContent?: string;
+  /**
+   * Пайплайн хода. Для завершённых ходов приходит вместе с сообщением, для
+   * текущего — собирается из потока событий.
+   */
+  timeline?: TimelineNode[];
+  streaming?: boolean;
 }) {
   if (message.role === "user") {
     return <UserMessage message={message} />;
   }
-  return <AssistantMessage message={message} streamingContent={streamingContent} />;
+  return <AssistantMessage message={message} timeline={timeline} streaming={streaming} />;
 }
 
 function UserMessage({ message }: { message: Message }) {
@@ -59,18 +65,22 @@ function UserMessage({ message }: { message: Message }) {
 
 function AssistantMessage({
   message,
-  streamingContent,
+  timeline,
+  streaming,
 }: {
   message: Message;
-  streamingContent?: string;
+  timeline?: TimelineNode[];
+  streaming: boolean;
 }) {
-  const content = streamingContent ?? message.content;
-  const isStreaming = message.status === "streaming";
+  const nodes = timeline?.length ? timeline : message.timeline;
   const failed = message.status === "failed";
+  // Артефакты и текст ответа входят в пайплайн. Плоское содержимое остаётся
+  // запасным путём: для сообщений без пайплайна и для сообщений об ошибке.
+  const hasPipeline = nodes.length > 0;
 
   return (
     <div className="flex gap-3 py-3 animate-fade-in">
-      <AgentAvatar name="Alex" thinking={isStreaming} accentColor="#ffcc00" />
+      <AgentAvatar name="Alex" thinking={streaming} accentColor="#ffcc00" />
 
       <div className="min-w-0 flex-1">
         <div className="mb-1 flex items-center gap-2">
@@ -86,21 +96,30 @@ function AssistantMessage({
           ) : null}
         </div>
 
+        {hasPipeline ? <Timeline nodes={nodes} streaming={streaming} /> : null}
+
         {failed ? (
-          <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900/50 dark:bg-red-900/20 dark:text-red-200">
+          <div className="mt-2 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900/50 dark:bg-red-900/20 dark:text-red-200">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{content || "Не удалось получить ответ."}</span>
+            <span>{message.content || "Не удалось получить ответ."}</span>
           </div>
-        ) : (
-          <div className={cn("prose-chat", isStreaming && "after:animate-pulse")}>
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
-            {isStreaming ? (
+        ) : null}
+
+        {!hasPipeline && !failed ? (
+          <div className={cn("prose-chat", streaming && "after:animate-pulse")}>
+            <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
+            {streaming ? (
               <span className="ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 animate-pulse bg-brand" />
             ) : null}
           </div>
-        )}
+        ) : null}
 
-        {message.artifacts.length > 0 ? (
+        {message.status === "cancelled" ? (
+          <p className="mt-2 text-[13px] text-ink-400">Выполнение остановлено.</p>
+        ) : null}
+
+        {/* Документы показываются отдельно, только если пайплайна нет. */}
+        {!hasPipeline && message.artifacts.length > 0 ? (
           <div className="mt-3 space-y-2">
             {message.artifacts.map((artifact) => (
               <ArtifactCard key={artifact.artifact_id} artifact={artifact} />

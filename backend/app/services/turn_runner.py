@@ -25,6 +25,7 @@ from app.ai.agents.guardrails import wrap_untrusted
 from app.ai.agents.repository import AgentRepository
 from app.ai.events.bus import EventBus
 from app.ai.events.publisher import RunEventPublisher
+from app.ai.events.timeline import build_timeline
 from app.ai.events.types import EventType
 from app.ai.llm.circuit_breaker import CircuitBreaker
 from app.ai.llm.cost import ModelPricing
@@ -62,6 +63,8 @@ from app.storage.s3 import S3Storage
 log = get_logger(__name__)
 
 MAX_ATTACHMENT_CHARS = 30_000
+#: Потолок числа событий, сворачиваемых в пайплайн одного хода.
+MAX_TIMELINE_EVENTS = 20_000
 
 
 @dataclass(slots=True)
@@ -160,10 +163,27 @@ class TurnRunner:
                 stage="internal",
             )
         finally:
+            # Пайплайн сохраняется в любом исходе — в том числе после отмены и
+            # ошибки: пользователь должен видеть, до какого места дошла работа.
+            await self._persist_timeline(bus, run, assistant_message)
             await gateway_usage_recorded(self._session, entities, gateway, self._settings)
             await provider.aclose()
             await CancellationToken(self._redis, run.id).clear()
             await self._session.commit()
+
+    async def _persist_timeline(self, bus: EventBus, run: Run, message: Message) -> None:
+        """Сворачивает события хода в пайплайн и сохраняет его в сообщении.
+
+        Свёртка выполняется один раз по завершении хода, а не при каждом
+        открытии чата: события одного хода — это сотни строк, и разворачивать
+        их на каждый показ истории было бы расточительно.
+        """
+        try:
+            events = await bus.replay(self._session, run.id, limit=MAX_TIMELINE_EVENTS)
+            message.timeline = build_timeline(events)
+            await self._session.flush()
+        except Exception as exc:  # noqa: BLE001 - без пайплайна ход всё равно завершён
+            log.warning("timeline_persist_failed", run_id=str(run.id), error=str(exc))
 
     # --- Основной прогон ----------------------------------------------------
 

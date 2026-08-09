@@ -4,8 +4,8 @@
  * Подписка на поток событий хода Alex.
  *
  * Что делает хук:
- *  1. открывает SSE-соединение и собирает из событий состояние: текст ответа,
- *     план работы, активность агентов и инструментов, артефакты;
+ *  1. открывает SSE-соединение и сворачивает события в пайплайн хода
+ *     (`lib/timeline.ts`): текст, вызовы инструментов, работа агентов;
  *  2. переживает обрывы связи — при переподключении запрашивает события,
  *     начиная с последнего полученного `seq` (без дублей и пропусков);
  *  3. закрывает соединение по завершении хода.
@@ -18,220 +18,90 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api } from "@/lib/api";
-import type { AgentActivity, Artifact, PlanItem, RunEvent, RunStatus } from "@/lib/types";
+import { EMPTY_TIMELINE, applyEvent, type TimelineState } from "@/lib/timeline";
+import type { RunEvent, RunStatus, TimelineNode } from "@/lib/types";
 
 const MAX_RECONNECT_ATTEMPTS = 6;
 const RECONNECT_BASE_MS = 1000;
 
 export interface StreamState {
   status: RunStatus | "connecting" | "idle";
-  /** Текст ответа Alex, накопленный из дельт. */
-  content: string;
+  /** Пайплайн текущего хода: текст Alex вперемешку с вызовами. */
+  timeline: TimelineNode[];
   messageId: string | null;
   /** Текущая фраза о том, чем занята система. */
   statusLine: string;
-  plan: PlanItem[];
-  agents: AgentActivity[];
-  artifacts: Artifact[];
   error: string | null;
   costUsd: number;
   connected: boolean;
 }
 
-const INITIAL_STATE: StreamState = {
+interface InternalState extends StreamState {
+  fold: TimelineState;
+}
+
+const INITIAL_STATE: InternalState = {
   status: "idle",
-  content: "",
+  timeline: [],
   messageId: null,
   statusLine: "",
-  plan: [],
-  agents: [],
-  artifacts: [],
   error: null,
   costUsd: 0,
   connected: false,
+  fold: EMPTY_TIMELINE,
 };
 
 /** Свести событие к состоянию интерфейса. */
-function reduce(state: StreamState, event: RunEvent): StreamState {
-  const payload = event.payload;
+function reduce(state: InternalState, event: RunEvent): InternalState {
   const text = (key: string): string => {
-    const value = payload[key];
+    const value = event.payload[key];
     return typeof value === "string" ? value : "";
   };
 
+  // Структура хода собирается свёрткой; ниже — только поля вокруг неё.
+  const fold = applyEvent(state.fold, event);
+  const next: InternalState =
+    fold === state.fold ? state : { ...state, fold, timeline: fold.nodes };
+
   switch (event.type) {
     case "run_started":
-      return { ...state, status: "running", statusLine: "Alex получил задачу" };
+      return { ...next, status: "running", statusLine: "Alex получил задачу" };
 
     case "message_started":
-      return { ...state, messageId: text("message_id"), statusLine: "" };
-
-    case "message_delta":
-      return { ...state, content: state.content + text("text") };
-
-    case "message_completed":
-      return {
-        ...state,
-        artifacts: (payload.artifacts as Artifact[] | undefined) ?? state.artifacts,
-        costUsd: (payload.cost_usd as number | undefined) ?? state.costUsd,
-        statusLine: "",
-      };
+      return { ...next, messageId: text("message_id"), statusLine: "" };
 
     case "thinking_started":
     case "planning":
-      return { ...state, statusLine: text("message") };
-
-    case "plan_updated":
-    case "plan_ready": {
-      const items = (payload.steps as PlanItem[] | undefined) ?? [];
-      return { ...state, plan: items, statusLine: text("reason") || state.statusLine };
-    }
-
-    case "delegation_started":
-    case "agent_started": {
-      const activity: AgentActivity = {
-        stepKey: text("step_key"),
-        agentKey: text("agent_key"),
-        agentName: text("agent_name") || text("agent_key"),
-        objective: text("objective"),
-        status: "running",
-        tools: [],
-        startedAt: Date.now(),
-      };
-      return {
-        ...state,
-        statusLine: `${activity.agentName} приступил к работе`,
-        agents: [...state.agents.filter((a) => a.stepKey !== activity.stepKey), activity],
-      };
-    }
-
     case "progress":
-      return { ...state, statusLine: text("message") };
-
-    case "result":
-      return {
-        ...state,
-        agents: state.agents.map((agent) =>
-          agent.stepKey === text("step_key")
-            ? { ...agent, summary: text("summary") }
-            : agent,
-        ),
-      };
-
-    case "delegation_finished":
-    case "agent_finished": {
-      const stepKey = text("step_key");
-      const status = text("status");
-      return {
-        ...state,
-        agents: state.agents.map((agent) =>
-          agent.stepKey === stepKey
-            ? {
-                ...agent,
-                status:
-                  status === "completed"
-                    ? "completed"
-                    : status === "skipped"
-                      ? "skipped"
-                      : "failed",
-                summary: text("summary") || agent.summary,
-                durationSeconds: payload.duration_seconds as number | undefined,
-              }
-            : agent,
-        ),
-      };
-    }
-
-    case "tool_started": {
-      const stepKey = text("step_key");
-      const display = (payload.display_input ?? {}) as Record<string, string | undefined>;
-      const tool = {
-        toolKey: text("tool_key"),
-        toolName: text("tool_name") || text("tool_key"),
-        status: "running" as const,
-        query: display.query,
-      };
-      if (!stepKey) {
-        return { ...state, statusLine: toolStatusLine(tool.toolKey, display.query) };
-      }
-      return {
-        ...state,
-        agents: state.agents.map((agent) =>
-          agent.stepKey === stepKey ? { ...agent, tools: [...agent.tools, tool] } : agent,
-        ),
-      };
-    }
-
-    case "tool_finished": {
-      const stepKey = text("step_key");
-      const toolKey = text("tool_key");
-      const finishedStatus = text("status") as "ok" | "failed" | "timeout";
-      if (!stepKey) {
-        return { ...state, statusLine: "" };
-      }
-      return {
-        ...state,
-        agents: state.agents.map((agent) =>
-          agent.stepKey === stepKey
-            ? {
-                ...agent,
-                tools: agent.tools.map((tool) =>
-                  tool.toolKey === toolKey && tool.status === "running"
-                    ? {
-                        ...tool,
-                        status: finishedStatus,
-                        summary: text("summary"),
-                        sources: payload.sources as { title: string; url: string }[] | undefined,
-                      }
-                    : tool,
-                ),
-              }
-            : agent,
-        ),
-      };
-    }
-
-    case "artifact_ready":
-      return {
-        ...state,
-        artifacts: [...state.artifacts, payload as unknown as Artifact],
-      };
-
     case "budget_warning":
-      return { ...state, statusLine: text("message") };
+      return { ...next, statusLine: text("message") };
+
+    case "message_completed":
+      return {
+        ...next,
+        costUsd: (event.payload.cost_usd as number | undefined) ?? next.costUsd,
+        statusLine: "",
+      };
 
     case "error":
-      return { ...state, error: text("message") };
+      return { ...next, error: text("message") };
 
     case "run_finished":
-      return { ...state, status: "completed", statusLine: "", connected: false };
+      return { ...next, status: "completed", statusLine: "", connected: false };
 
     case "run_failed":
-      return { ...state, status: "failed", error: text("reason"), connected: false };
+      return { ...next, status: "failed", error: text("reason"), connected: false };
 
     case "run_cancelled":
-      return { ...state, status: "cancelled", statusLine: "", connected: false };
+      return { ...next, status: "cancelled", statusLine: "", connected: false };
 
     default:
-      return state;
+      return next;
   }
 }
 
-function toolStatusLine(toolKey: string, query?: string): string {
-  const labels: Record<string, string> = {
-    web_search: "Ищу в интернете",
-    knowledge_search: "Ищу в базе знаний",
-    create_document: "Готовлю документ",
-    update_plan: "Обновляю план работы",
-    run_workflow: "Запускаю команду агентов",
-    delegate_to_agent: "Передаю задачу специалисту",
-  };
-  const label = labels[toolKey] ?? "Работаю с инструментом";
-  return query ? `${label}: ${query}` : label;
-}
-
 export function useRunStream(runId: string | null) {
-  const [state, setState] = useState<StreamState>(INITIAL_STATE);
+  const [state, setState] = useState<InternalState>(INITIAL_STATE);
   const [trackedRunId, setTrackedRunId] = useState<string | null>(runId);
   const lastSeqRef = useRef(0);
   const attemptsRef = useRef(0);
@@ -284,12 +154,17 @@ export function useRunStream(runId: string | null) {
           const frames = buffer.split("\n\n");
           buffer = frames.pop() ?? "";
 
-          for (const frame of frames) {
-            const event = parseFrame(frame);
-            if (!event) continue;
+          const events = frames
+            .map(parseFrame)
+            .filter((event): event is RunEvent => event !== null);
+          if (events.length === 0) continue;
+
+          for (const event of events) {
             if (event.seq) lastSeqRef.current = Math.max(lastSeqRef.current, event.seq);
-            setState((current) => reduce(current, event));
           }
+          // Кадры одного чтения применяются одним обновлением состояния:
+          // при быстром потоке дельт это заметно снижает число перерисовок.
+          setState((current) => events.reduce(reduce, current));
         }
       } catch {
         if (cancelled || controller.signal.aborted) return;
