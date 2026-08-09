@@ -165,6 +165,34 @@ class Settings(BaseSettings):
 
         return [item.strip() for item in raw.split(",") if item.strip()]
 
+    @field_validator("cookie_domain", mode="before")
+    @classmethod
+    def _clean_cookie_domain(cls, value: object) -> object:
+        """Проверяет домен куки: он попадает в заголовок, а тот только latin-1.
+
+        Значение приходит из .env, где легко получить мусор: парсер Compose
+        не отбрасывает комментарий в строке с пустым значением, и он целиком
+        становится доменом. Без проверки ошибка всплывала бы кодом 500 при
+        входе — в момент, когда сервер уже принимает пользователей.
+        """
+        if not isinstance(value, str):
+            return value
+
+        domain = value.strip()
+        if not domain or domain.startswith("#"):
+            return None
+
+        try:
+            domain.encode("ascii")
+        except UnicodeEncodeError as exc:
+            raise ValueError(
+                f"COOKIE_DOMAIN содержит не-ASCII символы: {domain!r}. "
+                "Оставьте значение пустым или укажите домен вида example.com; "
+                "кириллический домен записывается в punycode (xn--…). "
+                "Комментарий должен быть на отдельной строке."
+            ) from exc
+        return domain
+
     @property
     def s3_browser_endpoint(self) -> str:
         """Адрес хранилища для ссылок, открываемых пользователем."""
