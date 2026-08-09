@@ -195,10 +195,39 @@ frontend и одновременная работа PostgreSQL, Redis, API и д
 curl -fsSL https://get.docker.com | sh
 ```
 
-**4. Код и окружение:**
+**4. Доступ к приватному репозиторию.** Репозиторий закрыт, поэтому серверу
+нужен собственный ключ на чтение. Deploy key подходит лучше личного токена:
+он действует ровно на один репозиторий, не даёт прав на остальные и
+отзывается отдельно от учётной записи.
+
+На сервере:
 
 ```bash
-git clone <repo> && cd rocketmind_accelerator
+ssh-keygen -t ed25519 -N "" -C "raccel-timeweb" -f ~/.ssh/id_raccel
+cat ~/.ssh/id_raccel.pub
+```
+
+Содержимое `.pub` добавьте в GitHub: репозиторий → *Settings* → *Deploy keys*
+→ *Add deploy key*. Галочку «Allow write access» **не ставьте**: серверу
+нужно только читать.
+
+Чтобы git брал именно этот ключ:
+
+```bash
+cat >> ~/.ssh/config <<'EOF'
+Host github.com
+    IdentityFile ~/.ssh/id_raccel
+    IdentitiesOnly yes
+EOF
+chmod 600 ~/.ssh/config
+ssh -T git@github.com          # ожидаемый ответ: "You've successfully authenticated"
+```
+
+**5. Код и окружение:**
+
+```bash
+git clone git@github.com:<владелец>/rocketmind_accelerator.git
+cd rocketmind_accelerator
 make setup-prod        # создаст .env.production
 ```
 
@@ -231,7 +260,7 @@ S3-хранилища Timeweb (там же создайте бакет и зак
 make prod-check        # откажет, пока остались заглушки CHANGE_ME
 ```
 
-**5. Сертификат и запуск:**
+**6. Сертификат и запуск:**
 
 ```bash
 make prod-cert EMAIL=<ваш адрес> ARGS="www.devivan.ru"
@@ -407,6 +436,7 @@ docker compose exec api alembic downgrade -1
 | Расходы не сходятся со счётом RouterAI | Стоимость считается по прайс-листу каталога, провайдер её в ответе не возвращает | Обновить цены в `/admin/models`; сверить расход в кабинете RouterAI |
 | В production браузер стучится на `localhost:8000` | Образ frontend собран без `NEXT_PUBLIC_API_URL` | Задать переменную в `.env.production` и пересобрать: `make prod-up` |
 | nginx не стартует: `cannot load certificate` | Сертификата ещё нет | `make prod-cert EMAIL=…` до `make prod-up` |
+| `Permission denied (publickey)` при `git clone`/`git pull` | Репозиторий приватный, deploy key не заведён или git берёт другой ключ | Проверить `ssh -T git@github.com` и `IdentityFile` в `~/.ssh/config` |
 | Certbot: `Timeout during connect` | DNS не указывает на сервер или порт 80 закрыт | `dig +short <домен>`, проверить фаервол Timeweb |
 | Файл не скачивается локально | Не задан `S3_PUBLIC_ENDPOINT_URL` | Должен быть `http://localhost:9000` |
 | `NoSuchBucket` при загрузке | Бакет не создан | `docker compose up minio-init` |
