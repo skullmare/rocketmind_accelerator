@@ -1,12 +1,15 @@
-import { cn } from "@/lib/utils";
-import { initials } from "@/lib/utils";
+import { cn, initials } from "@/lib/utils";
 
 /**
- * Аватарка агента с состоянием «думает».
+ * Аватарка агента по разделу 6.3.4 дизайн-системы Rocketmind.
  *
- * У каждого агента две аватарки: обычная и для состояния работы. Если
- * изображения не заданы, показываются инициалы — интерфейс не должен
- * ломаться из-за незаполненного поля в админ-панели.
+ * Форма круглая, всегда с бордером и всегда с fallback: если изображение не
+ * задано в админ-панели, показываются инициалы на тихой поверхности — пустого
+ * или битого `<img>` пользователь увидеть не должен.
+ *
+ * У каждого агента две картинки: обычная и для состояния работы. Пока агент
+ * работает, аватар пульсирует жёлтым — это единственный индикатор активности,
+ * который занимает площадь на экране.
  */
 export function AgentAvatar({
   name,
@@ -20,13 +23,14 @@ export function AgentAvatar({
   avatarUrl?: string | null;
   thinkingUrl?: string | null;
   thinking?: boolean;
-  size?: "sm" | "md" | "lg";
+  size?: "xs" | "sm" | "md" | "lg";
   accentColor?: string | null;
 }) {
   const sizes = {
-    sm: "h-7 w-7 text-[11px]",
-    md: "h-9 w-9 text-xs",
-    lg: "h-12 w-12 text-sm",
+    xs: "h-6 w-6 text-10",
+    sm: "h-8 w-8 text-12",
+    md: "h-10 w-10 text-14",
+    lg: "h-12 w-12 text-16",
   } as const;
 
   const source = thinking ? (thinkingUrl ?? avatarUrl) : avatarUrl;
@@ -34,13 +38,22 @@ export function AgentAvatar({
   return (
     <div
       className={cn(
-        "relative flex shrink-0 items-center justify-center overflow-hidden rounded-lg font-semibold",
-        "bg-ink-900 text-white dark:bg-ink-100 dark:text-ink-900",
+        "relative flex shrink-0 items-center justify-center overflow-hidden rounded-full",
+        "border border-border bg-rm-gray-1 font-mono uppercase text-muted-foreground",
         sizes[size],
-        // Пульсация показывает, что агент прямо сейчас работает.
-        thinking && "animate-pulse-ring ring-2 ring-brand",
+        thinking && "animate-pulse-ring ring-1 ring-primary",
       )}
-      style={accentColor ? { backgroundColor: accentColor, color: "#141417" } : undefined}
+      // Фирменный цвет агента задаётся в админке; текст поверх — тёмный,
+      // как того требует правило контраста на цветной заливке.
+      style={
+        accentColor
+          ? {
+              backgroundColor: accentColor,
+              color: "var(--primary-foreground)",
+              borderColor: accentColor,
+            }
+          : undefined
+      }
       title={name}
     >
       {source ? (

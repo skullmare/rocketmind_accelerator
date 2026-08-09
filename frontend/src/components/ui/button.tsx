@@ -6,25 +6,52 @@ import * as React from "react";
 
 import { cn } from "@/lib/utils";
 
+/**
+ * Кнопка по разделу 6.1 дизайн-системы Rocketmind.
+ *
+ * Вариант и размер — ортогональные оси: вариант задаёт стиль, размер —
+ * контекст (форма → md, компактный UI → sm, inline в карточке → xs).
+ * Текст кнопки — категория Label: Loos Condensed, uppercase, tracking 0.08em;
+ * это однострочный контрол, а не абзац.
+ *
+ * Скругление 4px, теней нет — стиль flat.
+ */
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-sm font-medium transition-colors disabled:pointer-events-none disabled:opacity-50",
+  cn(
+    "inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap",
+    "rounded-sm border border-transparent font-mono uppercase tracking-[0.08em]",
+    "transition-all duration-fast ease-standard",
+    "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+    "disabled:pointer-events-none disabled:opacity-40",
+    "[&_svg]:pointer-events-none [&_svg]:shrink-0",
+  ),
   {
     variants: {
       variant: {
-        // Акцентная кнопка — единственное место, где жёлтый занимает площадь.
-        primary: "bg-brand text-ink-900 hover:bg-brand-400 active:bg-brand-600",
+        // Главный CTA — единственное место, где жёлтый занимает площадь.
+        // Одна такая кнопка на экран или секцию.
+        primary:
+          "bg-primary text-primary-foreground hover:bg-primary-hover active:bg-primary-active",
+        // Вторичный CTA: инверсия по теме, затемнение прозрачностью.
         secondary:
-          "bg-ink-900 text-white hover:bg-ink-800 dark:bg-white dark:text-ink-900 dark:hover:bg-ink-100",
-        outline:
-          "border border-ink-200 bg-white text-ink-900 hover:bg-ink-50 dark:border-ink-700 dark:bg-transparent dark:text-white dark:hover:bg-ink-800",
-        ghost: "text-ink-600 hover:bg-ink-100 hover:text-ink-900 dark:text-ink-300 dark:hover:bg-ink-800 dark:hover:text-white",
-        danger: "bg-danger text-white hover:bg-red-700",
+          "bg-secondary text-secondary-foreground hover:opacity-[0.88] active:opacity-[0.76]",
+        // Третичное, тихое действие — нейтральный filled без инверсии.
+        ghost:
+          "border-border bg-rm-gray-1 text-foreground hover:bg-rm-gray-2 active:bg-rm-gray-3",
+        // Нейтральный вариант: фильтры, чипы-выборы, состояния on/off.
+        outline: "border-border bg-card text-foreground hover:border-rm-gray-4 hover:bg-rm-gray-1",
+        // Опасное действие. Всегда с подтверждением.
+        destructive:
+          "bg-red-900 text-red-fg-subtle hover:bg-red-700 active:bg-red-500 focus-visible:ring-destructive",
+        link: "text-foreground underline-offset-4 hover:underline",
       },
       size: {
-        sm: "h-8 px-3 text-[13px]",
-        md: "h-10 px-4",
-        lg: "h-12 px-6 text-base",
-        icon: "h-9 w-9",
+        xs: "h-7 px-3 text-12",
+        sm: "h-8 px-3 text-12",
+        md: "h-10 px-4 text-14",
+        lg: "h-12 px-6 text-16",
+        icon: "h-10 w-10 p-0",
+        "icon-sm": "h-8 w-8 p-0",
       },
     },
     defaultVariants: { variant: "primary", size: "md" },
@@ -46,3 +73,5 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   },
 );
 Button.displayName = "Button";
+
+export { buttonVariants };

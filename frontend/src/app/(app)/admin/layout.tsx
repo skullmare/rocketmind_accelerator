@@ -40,15 +40,13 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   return (
     <div className="mx-auto max-w-6xl px-6 py-8">
-      <h1 className="text-2xl font-semibold text-ink-900 dark:text-white">
-        Администрирование AI-инфраструктуры
-      </h1>
-      <p className="mt-1 text-sm text-ink-500">
+      <h1 className="h3 text-foreground">Администрирование AI-инфраструктуры</h1>
+      <p className="mt-2 text-14 text-muted-foreground">
         Агенты, инструменты, модели и базы знаний — данные, а не код: изменения
         применяются сразу, без деплоя.
       </p>
 
-      <nav className="mb-6 mt-6 flex flex-wrap gap-1 border-b border-ink-200 dark:border-ink-800">
+      <nav className="mb-6 mt-6 flex flex-wrap gap-1 border-b border-border">
         {SECTIONS.map((section) => {
           const active = pathname === section.href;
           return (
@@ -56,10 +54,10 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
               key={section.href}
               href={section.href}
               className={cn(
-                "flex items-center gap-2 border-b-2 px-3 py-2.5 text-sm transition-colors",
+                "flex items-center gap-2 border-b-2 px-3 py-2.5 font-mono text-14 uppercase tracking-[0.04em] transition-colors duration-fast ease-standard",
                 active
-                  ? "border-brand font-medium text-ink-900 dark:text-white"
-                  : "border-transparent text-ink-500 hover:text-ink-900 dark:hover:text-white",
+                  ? "border-primary text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground",
               )}
             >
               <section.icon className="h-4 w-4" />

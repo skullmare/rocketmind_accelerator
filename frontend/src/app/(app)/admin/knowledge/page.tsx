@@ -15,11 +15,12 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
+/** Статус документа — цветовая кодировка бейджами в стиле `subtle`. */
 const STATUS_VARIANTS = {
-  indexed: "success",
-  processing: "warning",
+  indexed: "green-subtle",
+  processing: "yellow-subtle",
   pending: "neutral",
-  failed: "danger",
+  failed: "red-subtle",
 } as const;
 
 export default function AdminKnowledgePage() {
@@ -88,14 +89,14 @@ export default function AdminKnowledgePage() {
                   type="button"
                   onClick={() => setSelectedBase(base.id)}
                   className={cn(
-                    "w-full rounded-lg border px-3 py-2 text-left text-sm",
+                    "w-full rounded-sm border px-3 py-2 text-left text-14 transition-colors duration-fast ease-standard",
                     base.id === selectedBase
-                      ? "border-brand bg-brand-50 dark:bg-brand-900/20"
-                      : "border-ink-200 hover:bg-ink-50 dark:border-ink-800 dark:hover:bg-ink-900",
+                      ? "border-ring bg-yellow-900"
+                      : "border-border hover:border-rm-gray-4 hover:bg-rm-gray-1",
                   )}
                 >
                   <span className="block font-medium">{base.name}</span>
-                  <span className="text-xs text-ink-400">
+                  <span className="text-12 text-muted-foreground">
                     {base.company_id ? "компания" : "глобальная"} · {base.document_count} документов
                   </span>
                 </button>
@@ -125,7 +126,7 @@ export default function AdminKnowledgePage() {
                 value={form.slug}
                 onChange={(event) => setForm({ ...form, slug: event.target.value })}
               />
-              <p className="mt-1.5 text-xs text-ink-400">
+              <p className="mt-1.5 text-12 text-muted-foreground">
                 Оставьте пустым — идентификатор построится автоматически.
               </p>
             </div>
@@ -173,17 +174,17 @@ export default function AdminKnowledgePage() {
         </CardHeader>
         <CardContent>
           {!selectedBase ? (
-            <p className="py-12 text-center text-sm text-ink-500">
+            <p className="py-12 text-center text-14 text-muted-foreground">
               Выберите базу знаний слева.
             </p>
           ) : documents.isLoading ? (
             <Skeleton className="h-24" />
           ) : (documents.data ?? []).length === 0 ? (
-            <p className="py-12 text-center text-sm text-ink-500">
+            <p className="py-12 text-center text-14 text-muted-foreground">
               В базе пока нет документов.
             </p>
           ) : (
-            <ul className="divide-y divide-ink-100 dark:divide-ink-800">
+            <ul className="divide-y divide-border">
               {(documents.data ?? []).map((document) => {
                 const status = String(document.status) as keyof typeof STATUS_VARIANTS;
                 return (
@@ -192,8 +193,8 @@ export default function AdminKnowledgePage() {
                     className="flex items-center justify-between py-3"
                   >
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-medium">{String(document.title)}</p>
-                      <p className="text-xs text-ink-400">
+                      <p className="truncate text-14 font-medium text-foreground">{String(document.title)}</p>
+                      <p className="text-12 text-muted-foreground">
                         {String(document.chunk_count)} фрагментов
                         {document.error_message ? ` · ${String(document.error_message)}` : ""}
                       </p>

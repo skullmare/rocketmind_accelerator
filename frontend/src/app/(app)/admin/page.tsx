@@ -59,8 +59,10 @@ export default function AdminOverviewPage() {
         {tiles.map((tile) => (
           <Card key={tile.label}>
             <CardContent className="py-4">
-              <p className="text-xs uppercase tracking-wide text-ink-400">{tile.label}</p>
-              <p className="mt-1.5 text-2xl font-semibold text-ink-900 dark:text-white">
+              <p className="font-mono text-12 uppercase tracking-[0.08em] text-muted-foreground">
+                {tile.label}
+              </p>
+              <p className="mt-2 font-heading text-24 font-bold uppercase tracking-[-0.01em] text-foreground">
                 {tile.value}
               </p>
             </CardContent>
@@ -86,22 +88,20 @@ export default function AdminOverviewPage() {
           {audit.isLoading ? (
             <Skeleton className="h-40" />
           ) : (audit.data?.items.length ?? 0) === 0 ? (
-            <p className="py-10 text-center text-sm text-ink-500">
+            <p className="py-10 text-center text-14 text-muted-foreground">
               {actionFilter ? "По этому фильтру записей нет." : "Записей пока нет."}
             </p>
           ) : (
-            <ul className="divide-y divide-ink-100 text-sm dark:divide-ink-800">
+            <ul className="divide-y divide-border text-14">
               {audit.data?.items.map((entry) => (
                 <li key={entry.id} className="flex items-center justify-between gap-3 py-2">
                   <div className="min-w-0">
-                    <span className="font-mono text-xs text-ink-700 dark:text-ink-200">
-                      {entry.action}
-                    </span>
+                    <span className="font-caption text-12 text-foreground">{entry.action}</span>
                     {entry.target_type ? (
-                      <span className="ml-2 text-xs text-ink-400">{entry.target_type}</span>
+                      <span className="ml-2 text-12 text-muted-foreground">{entry.target_type}</span>
                     ) : null}
                   </div>
-                  <span className="shrink-0 text-xs text-ink-400">
+                  <span className="shrink-0 text-12 text-muted-foreground">
                     {formatRelative(entry.created_at)}
                   </span>
                 </li>
@@ -110,8 +110,8 @@ export default function AdminOverviewPage() {
           )}
 
           {total > 0 ? (
-            <div className="mt-4 flex items-center justify-between border-t border-ink-100 pt-4 dark:border-ink-800">
-              <span className="text-xs text-ink-500">
+            <div className="mt-4 flex items-center justify-between border-t border-border pt-4">
+              <span className="text-12 text-muted-foreground">
                 {rangeStart}–{rangeEnd} из {total}
               </span>
               <div className="flex items-center gap-2">
@@ -124,7 +124,7 @@ export default function AdminOverviewPage() {
                   <ChevronLeft className="h-3.5 w-3.5" />
                   Назад
                 </Button>
-                <span className="text-xs text-ink-500">
+                <span className="font-caption text-12 text-muted-foreground">
                   {page + 1} / {pageCount}
                 </span>
                 <Button

@@ -53,7 +53,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   if (!ready || !user) {
     return (
       <div className="flex min-h-screen">
-        <div className="hidden w-64 bg-ink-950 lg:block" />
+        <div className="hidden w-64 border-r border-sidebar-border bg-sidebar lg:block" />
         <div className="flex-1 space-y-4 p-8">
           <Skeleton className="h-8 w-64" />
           <Skeleton className="h-32 w-full" />
@@ -76,7 +76,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           <button
             type="button"
             aria-label="Закрыть меню"
-            className="absolute inset-0 bg-black/50"
+            className="absolute inset-0 bg-rm-gray-alpha-600"
             onClick={() => setMobileOpen(false)}
           />
           <div className="relative h-full w-64">
@@ -86,16 +86,16 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       ) : null}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center gap-2 border-b border-ink-200 px-4 py-2 lg:hidden dark:border-ink-800">
+        <header className="flex items-center gap-2 border-b border-border px-4 py-2 lg:hidden">
           <Button
             variant="ghost"
-            size="icon"
+            size="icon-sm"
             onClick={() => setMobileOpen((value) => !value)}
             aria-label="Меню"
           >
             {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
           </Button>
-          <span className="font-semibold">R-Accelerator</span>
+          <span className="h5">R-Accelerator</span>
         </header>
 
         <main className="min-h-0 flex-1 overflow-y-auto">{children}</main>

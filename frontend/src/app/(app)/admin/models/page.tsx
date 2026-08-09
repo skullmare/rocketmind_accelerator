@@ -70,22 +70,30 @@ export default function AdminModelsPage() {
           {models.isLoading ? (
             <Skeleton className="h-32" />
           ) : (
-            <ul className="divide-y divide-ink-100 dark:divide-ink-800">
+            <ul className="divide-y divide-border">
               {(models.data ?? []).map((model) => (
                 <li key={model.id} className="flex items-center justify-between gap-3 py-3">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <span className="font-medium">{model.display_name}</span>
-                      {model.is_default ? <Badge variant="brand">по умолчанию</Badge> : null}
-                      {!model.is_active ? <Badge variant="neutral">выключена</Badge> : null}
+                      {model.is_default ? (
+                        <Badge variant="yellow-subtle" size="sm">
+                          по умолчанию
+                        </Badge>
+                      ) : null}
+                      {!model.is_active ? (
+                        <Badge variant="neutral" size="sm">
+                          выключена
+                        </Badge>
+                      ) : null}
                     </div>
-                    <p className="font-mono text-xs text-ink-400">{model.model_key}</p>
-                    <p className="mt-0.5 text-xs text-ink-500">
+                    <p className="font-caption text-12 text-muted-foreground">{model.model_key}</p>
+                    <p className="mt-0.5 text-12 text-muted-foreground">
                       ${model.input_price_per_1m} / ${model.output_price_per_1m} за 1M токенов
                     </p>
                   </div>
                   {model.is_default ? (
-                    <span className="shrink-0 text-xs text-ink-400">
+                    <span className="shrink-0 text-12 text-muted-foreground">
                       используется по умолчанию
                     </span>
                   ) : (

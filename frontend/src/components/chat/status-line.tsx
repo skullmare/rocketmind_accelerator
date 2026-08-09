@@ -22,7 +22,7 @@ export function StatusLine({
   return (
     <div className="flex items-center gap-3 px-1 py-2 animate-fade-in">
       <AgentAvatar name="Alex" thinking size="sm" accentColor="#ffcc00" />
-      <span className="flex-1 text-sm text-ink-500 dark:text-ink-400">
+      <span className="flex-1 text-14 text-muted-foreground">
         {text || "Alex думает"}
         <span className="ml-1 inline-flex gap-0.5">
           <Dot delay="0ms" />
@@ -43,7 +43,7 @@ export function StatusLine({
 function Dot({ delay }: { delay: string }) {
   return (
     <span
-      className="inline-block h-1 w-1 animate-bounce rounded-full bg-ink-400"
+      className="inline-block h-1 w-1 animate-bounce rounded-full bg-rm-gray-4"
       style={{ animationDelay: delay }}
     />
   );

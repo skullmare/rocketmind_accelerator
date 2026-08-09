@@ -3,36 +3,285 @@
 @tailwind utilities;
 
 /*
- * Токены темы. Светлая тема — основная (бизнес-пользователи работают днём
- * и часто печатают документы), тёмная поддерживается через класс `.dark`.
+ * Токены дизайн-системы Rocketmind.
+ *
+ * Источник правды — `resources/design/design-system.md` в репозитории
+ * Rocketmind, разделы 1 (цвет), 2 (типографика), 4 (радиусы и тени),
+ * 8 (анимации). Значения перенесены как есть; ничего не придумано на месте.
+ *
+ * Светлая тема — основная (бизнес-пользователи работают днём и печатают
+ * документы), тёмная описана здесь же и включается классом `.dark`.
+ * Компоненты красятся ролью (`bg-card`, `text-muted-foreground`), поэтому
+ * `dark:`-вариантов в разметке нет — цвет меняется на уровне переменных.
  */
+
+:root {
+  /* === Шрифтовые семьи ===
+   * heading — заголовки H1–H5 (Roboto Condensed, uppercase)
+   * label   — однострочные UI-лейблы: кнопки, навигация, бейджи, табы
+   * caption — код и технические подписи
+   * body    — весь читаемый текст
+   */
+  --font-heading: var(--font-roboto-condensed), "Roboto Condensed", sans-serif;
+  --font-label: var(--font-loos), var(--font-roboto-condensed), sans-serif;
+  --font-caption: var(--font-roboto-mono), "Roboto Mono", monospace;
+  --font-body: var(--font-roboto), "Roboto", system-ui, sans-serif;
+
+  /* === Размерная шкала (золотое сечение от 12px) === */
+  --text-10: 0.625rem;
+  --text-12: 0.75rem;
+  --text-14: 0.875rem;
+  --text-16: 1rem;
+  --text-18: 1.125rem;
+  --text-19: 1.1875rem;
+  --text-20: 1.25rem;
+  --text-24: 1.5rem;
+  --text-25: 1.5625rem;
+  --text-28: 1.75rem;
+  --text-30: 1.875rem;
+  --text-32: 2rem;
+  --text-40: 2.5rem;
+  --text-52: 3.25rem;
+  --text-80: 5rem;
+
+  /* === Нейтральная шкала (light) ===
+   * 1 — тихая поверхность, 2 — hover-фон, 3 — дефолтный бордер,
+   * 4 — hover/active бордер, fg-sub — второстепенный текст,
+   * fg-main — основной текст.
+   */
+  --rm-gray-1: #f5f5f5;
+  --rm-gray-2: #ebebeb;
+  --rm-gray-3: #cbcbcb;
+  --rm-gray-4: #a3a3a3;
+  --rm-gray-fg-sub: #666666;
+  --rm-gray-fg-main: #2d2d2d;
+
+  /* === Полупрозрачные подложки — вместо rgba() в коде === */
+  --rm-gray-alpha-100: rgba(0, 0, 0, 0.06);
+  --rm-gray-alpha-200: rgba(0, 0, 0, 0.1);
+  --rm-gray-alpha-400: rgba(0, 0, 0, 0.2);
+  --rm-gray-alpha-600: rgba(0, 0, 0, 0.4);
+  --rm-gray-alpha-800: rgba(0, 0, 0, 0.7);
+
+  /* === Семантические алиасы shadcn === */
+  --background: #fafafa;
+  --foreground: var(--rm-gray-fg-main);
+  --muted-foreground: var(--rm-gray-fg-sub);
+  --border: var(--rm-gray-3);
+  --input: var(--rm-gray-3);
+  --ring: #ffcc00;
+  --card: #ffffff;
+  --card-foreground: var(--rm-gray-fg-main);
+  --popover: #ffffff;
+  --popover-foreground: var(--rm-gray-fg-main);
+  --secondary: #121212;
+  --secondary-foreground: #ffffff;
+  --accent-foreground: var(--rm-gray-fg-main);
+  --destructive: #ed4843;
+  --destructive-foreground: #ffffff;
+
+  /* === Primary — единственный брендовый акцент ===
+   * hover/active — значения из таблицы состояний Button (раздел 6.1 DS):
+   * жёлтый темнеет на 10% и 20%. В обеих темах одинаковы.
+   */
+  --primary: #ffcc00;
+  --primary-foreground: #121212;
+  --primary-hover: #ffe040;
+  --primary-active: #e6b800;
+
+  /* ═══════════════════════════════════════════════════════════
+   * Акцентные шкалы: 5 уровней фона + 2 токена текста.
+   *
+   * 100 — solid fill (кнопка, индикатор), текст поверх: fg
+   * 300 — бордер бейджа/чипа в покое
+   * 500 — активное состояние компонента
+   * 700 — hover-фон компонента
+   * 900 — тихий фон: бейдж, строка таблицы, карточка с кодировкой
+   * fg        — текст на solid-100
+   * fg-subtle — текст на 900/700/500 и самостоятельные цветные иконки
+   *
+   * Уровень фона нельзя использовать как цвет текста поверх себя.
+   * ═══════════════════════════════════════════════════════════ */
+
+  --rm-yellow-100: #ffcc00;
+  --rm-yellow-300: #ffe066;
+  --rm-yellow-500: #fff0aa;
+  --rm-yellow-700: #fff4be;
+  --rm-yellow-900: #fff9d9;
+  --rm-yellow-fg: #3d2e00;
+  --rm-yellow-fg-subtle: #5c4200;
+
+  --rm-violet-100: #a172f8;
+  --rm-violet-300: #c4a0fb;
+  --rm-violet-500: #dcc8ff;
+  --rm-violet-700: #ede0ff;
+  --rm-violet-900: #f7f2fe;
+  --rm-violet-fg: #ffffff;
+  --rm-violet-fg-subtle: #3d1a8a;
+
+  --rm-terracotta-100: #fe733a;
+  --rm-terracotta-300: #ffa07a;
+  --rm-terracotta-500: #ffd6ad;
+  --rm-terracotta-700: #ffece0;
+  --rm-terracotta-900: #fff3eb;
+  --rm-terracotta-fg: #ffffff;
+  --rm-terracotta-fg-subtle: #5c1a00;
+
+  --rm-sky-100: #56caea;
+  --rm-sky-300: #8adcf2;
+  --rm-sky-500: #c3ecf7;
+  --rm-sky-700: #e0f6fb;
+  --rm-sky-900: #ebf9fd;
+  --rm-sky-fg: #ffffff;
+  --rm-sky-fg-subtle: #0d4d5c;
+
+  --rm-pink-100: #ff54ac;
+  --rm-pink-300: #ff8fca;
+  --rm-pink-500: #ffb8d9;
+  --rm-pink-700: #ffe0ef;
+  --rm-pink-900: #ffecf5;
+  --rm-pink-fg: #ffffff;
+  --rm-pink-fg-subtle: #6b0033;
+
+  --rm-blue-100: #4a56df;
+  --rm-blue-300: #8a94ec;
+  --rm-blue-500: #bfc4f3;
+  --rm-blue-700: #e0e2fa;
+  --rm-blue-900: #f2f3fe;
+  --rm-blue-fg: #ffffff;
+  --rm-blue-fg-subtle: #0d1466;
+
+  --rm-red-100: #ed4843;
+  --rm-red-300: #f48a87;
+  --rm-red-500: #ffbcba;
+  --rm-red-700: #ffe0df;
+  --rm-red-900: #ffeceb;
+  --rm-red-fg: #ffffff;
+  --rm-red-fg-subtle: #5c0a08;
+
+  --rm-green-100: #9af576;
+  --rm-green-300: #c0f9a8;
+  --rm-green-500: #d8f4cd;
+  --rm-green-700: #e4f8dc;
+  --rm-green-900: #f0fbea;
+  --rm-green-fg: #1a4a05;
+  --rm-green-fg-subtle: #1a4a05;
+
+  /* === Скругления === */
+  --radius-none: 0;
+  --radius-sm: 0.25rem;
+  --radius: 0.25rem;
+  --radius-lg: 0.5rem;
+  --radius-xl: 0.75rem;
+  --radius-full: 624.9375rem;
+
+  /* === Свечение — единственный допустимый эффект === */
+  --glow-yellow: 0 0 0 1px rgba(255, 204, 0, 0.3), 0 0 12px 0 rgba(255, 204, 0, 0.25),
+    0 0 24px 0 rgba(255, 204, 0, 0.1);
+  --glow-violet: 0 0 0 1px rgba(161, 114, 248, 0.3), 0 0 12px 0 rgba(161, 114, 248, 0.2),
+    0 0 24px 0 rgba(161, 114, 248, 0.08);
+  --glow-subtle: 0 0 0 1px rgba(0, 0, 0, 0.06), 0 0 8px 0 rgba(0, 0, 0, 0.03);
+
+  /* === Боковая панель === */
+  --sidebar: #fafafa;
+  --sidebar-foreground: #2d2d2d;
+  --sidebar-primary: #ffcc00;
+  --sidebar-primary-foreground: #121212;
+  --sidebar-accent: #f0f0f0;
+  --sidebar-accent-foreground: #2d2d2d;
+  --sidebar-border: #cbcbcb;
+  --sidebar-ring: #ffcc00;
+}
+
+.dark {
+  --rm-gray-1: #1a1a1a;
+  --rm-gray-2: #242424;
+  --rm-gray-3: #404040;
+  --rm-gray-4: #5c5c5c;
+  --rm-gray-fg-sub: #939393;
+  --rm-gray-fg-main: #f0f0f0;
+
+  --rm-gray-alpha-100: rgba(255, 255, 255, 0.06);
+  --rm-gray-alpha-200: rgba(255, 255, 255, 0.1);
+  --rm-gray-alpha-400: rgba(255, 255, 255, 0.2);
+  --rm-gray-alpha-600: rgba(255, 255, 255, 0.4);
+  --rm-gray-alpha-800: rgba(255, 255, 255, 0.7);
+
+  --background: #0a0a0a;
+  --card: #121212;
+  --popover: #121212;
+  --secondary: #ffffff;
+  --secondary-foreground: #121212;
+  --destructive: #ff6b6b;
+
+  --rm-yellow-300: #b38f00;
+  --rm-yellow-500: #7a6200;
+  --rm-yellow-700: #4a3c00;
+  --rm-yellow-900: #3d3300;
+  --rm-yellow-fg-subtle: #ffe566;
+
+  --rm-violet-300: #8a5ff5;
+  --rm-violet-500: #5a3d99;
+  --rm-violet-700: #2e1f66;
+  --rm-violet-900: #20143d;
+  --rm-violet-fg-subtle: #dcc8ff;
+
+  --rm-terracotta-300: #cc5522;
+  --rm-terracotta-500: #7a2e10;
+  --rm-terracotta-700: #3d1507;
+  --rm-terracotta-900: #2a0f05;
+  --rm-terracotta-fg-subtle: #ffd6ad;
+
+  --rm-sky-300: #3aaace;
+  --rm-sky-500: #1a5f72;
+  --rm-sky-700: #0a2d38;
+  --rm-sky-900: #051a20;
+  --rm-sky-fg-subtle: #c3ecf7;
+
+  --rm-pink-300: #cc3d88;
+  --rm-pink-500: #7a1a55;
+  --rm-pink-700: #3d0d2a;
+  --rm-pink-900: #25061a;
+  --rm-pink-fg-subtle: #ffb8d9;
+
+  --rm-blue-300: #3d4acc;
+  --rm-blue-500: #1e2870;
+  --rm-blue-700: #0d1238;
+  --rm-blue-900: #060a24;
+  --rm-blue-fg-subtle: #bfc4f3;
+
+  --rm-red-300: #cc2e2a;
+  --rm-red-500: #7a1715;
+  --rm-red-700: #3d0908;
+  --rm-red-900: #250504;
+  --rm-red-fg-subtle: #ffbcba;
+
+  --rm-green-300: #6acc44;
+  --rm-green-500: #2a6e15;
+  --rm-green-700: #133808;
+  --rm-green-900: #0a2005;
+  --rm-green-fg-subtle: #d8f4cd;
+
+  --glow-yellow: 0 0 0 1px rgba(255, 204, 0, 0.4), 0 0 16px 0 rgba(255, 204, 0, 0.3),
+    0 0 32px 0 rgba(255, 204, 0, 0.12);
+  --glow-violet: 0 0 0 1px rgba(161, 114, 248, 0.4), 0 0 16px 0 rgba(161, 114, 248, 0.25),
+    0 0 32px 0 rgba(161, 114, 248, 0.1);
+  --glow-subtle: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 0 8px 0 rgba(255, 255, 255, 0.04);
+
+  --sidebar: #1a1a1a;
+  --sidebar-foreground: #f0f0f0;
+  --sidebar-accent: #1e1e1e;
+  --sidebar-accent-foreground: #f0f0f0;
+  --sidebar-border: #404040;
+}
+
 @layer base {
-  :root {
-    --background: 0 0% 100%;
-    --foreground: 240 6% 8%;
-    --muted: 240 5% 96%;
-    --muted-foreground: 240 4% 46%;
-    --border: 240 6% 90%;
-    --accent: 48 100% 50%;
-    --accent-foreground: 240 6% 8%;
-    --radius: 0.75rem;
-  }
-
-  .dark {
-    --background: 240 6% 5%;
-    --foreground: 0 0% 98%;
-    --muted: 240 5% 12%;
-    --muted-foreground: 240 5% 60%;
-    --border: 240 5% 18%;
-  }
-
   * {
-    @apply border-ink-200 dark:border-ink-800;
+    @apply border-border;
   }
 
   body {
-    @apply bg-white text-ink-900 antialiased dark:bg-ink-950 dark:text-ink-50;
-    font-feature-settings: "cv11", "ss01";
+    @apply bg-background font-body text-foreground antialiased;
   }
 
   /* Полоса прокрутки в стиле интерфейса, а не системная. */
@@ -44,33 +293,158 @@
     @apply bg-transparent;
   }
   ::-webkit-scrollbar-thumb {
-    @apply rounded-full bg-ink-200 dark:bg-ink-800;
+    @apply rounded-full bg-rm-gray-2;
   }
   ::-webkit-scrollbar-thumb:hover {
-    @apply bg-ink-300 dark:bg-ink-700;
+    @apply bg-rm-gray-3;
   }
 
   :focus-visible {
-    @apply outline-none ring-2 ring-brand ring-offset-2 ring-offset-white dark:ring-offset-ink-950;
+    @apply outline-none ring-1 ring-ring;
+  }
+
+  code {
+    @apply font-caption;
   }
 }
 
 @layer components {
-  /* Оформление markdown-ответов Alex и агентов. */
+  /* ── Заголовки (раздел 2.3 DS) ──
+   * Roboto Condensed, uppercase. Мобильный размер до 768px,
+   * десктопный — от 768px.
+   */
+  .h1 {
+    font-family: var(--font-heading);
+    font-size: var(--text-32);
+    font-weight: 800;
+    line-height: 1;
+    letter-spacing: -0.02em;
+    text-transform: uppercase;
+  }
+
+  .h2 {
+    font-family: var(--font-heading);
+    font-size: var(--text-32);
+    font-weight: 700;
+    line-height: 1.08;
+    letter-spacing: -0.02em;
+    text-transform: uppercase;
+  }
+
+  .h3 {
+    font-family: var(--font-heading);
+    font-size: var(--text-28);
+    font-weight: 700;
+    line-height: 1.16;
+    letter-spacing: -0.015em;
+    text-transform: uppercase;
+  }
+
+  .h4 {
+    font-family: var(--font-heading);
+    font-size: var(--text-24);
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+    text-transform: uppercase;
+  }
+
+  .h5 {
+    font-family: var(--font-heading);
+    font-size: var(--text-16);
+    font-weight: 700;
+    line-height: 1.16;
+    letter-spacing: -0.01em;
+    text-transform: uppercase;
+  }
+
+  @media (min-width: 768px) {
+    .h1 {
+      font-size: var(--text-80);
+    }
+    .h2 {
+      font-size: var(--text-52);
+    }
+    .h3 {
+      font-size: var(--text-32);
+    }
+    .h5 {
+      font-size: var(--text-18);
+    }
+  }
+
+  /* ── Однострочный UI-лейбл (категория Label, раздел 2.3) ──
+   * Loos Condensed, uppercase. Кнопки, навигация, бейджи, табы.
+   * Только однострочный текст — для абзацев есть Copy.
+   */
+  .label-ui {
+    font-family: var(--font-label);
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  /* ── Тихая текстовая ссылка-действие (раздел 5.7 DS) ── */
+  .link-cta {
+    font-family: var(--font-label);
+    font-size: var(--text-14);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--muted-foreground);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color 150ms cubic-bezier(0.4, 0, 0.2, 1),
+      gap 150ms cubic-bezier(0.4, 0, 0.2, 1);
+  }
+
+  .link-cta:hover {
+    color: var(--foreground);
+    gap: 10px;
+  }
+
+  /* ── Каркас загрузки (раздел 6.3.6 DS) ──
+   * Shimmer поверх тихой поверхности; при prefers-reduced-motion
+   * остаётся статичная подложка.
+   */
+  .skeleton {
+    background: linear-gradient(
+      90deg,
+      var(--rm-gray-1) 0%,
+      var(--rm-gray-2) 50%,
+      var(--rm-gray-1) 100%
+    );
+    background-size: 200% 100%;
+    border-radius: var(--radius-sm);
+    animation: shimmer 1.5s ease-in-out infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .skeleton {
+      background: var(--rm-gray-1);
+      animation: none;
+    }
+  }
+
+  /* ── Оформление markdown-ответов Alex и агентов ──
+   * Категория Copy: Roboto, line-height 1.618, никаких decorative-эффектов.
+   */
   .prose-chat {
-    @apply text-[15px] leading-relaxed text-ink-800 dark:text-ink-100;
+    @apply font-body text-16 text-foreground;
+    line-height: 1.618;
   }
   .prose-chat > * + * {
     @apply mt-4;
   }
-  .prose-chat h1 {
-    @apply mt-6 text-xl font-semibold text-ink-900 dark:text-white;
-  }
+  .prose-chat h1,
   .prose-chat h2 {
-    @apply mt-6 text-lg font-semibold text-ink-900 dark:text-white;
+    @apply mt-6 font-heading text-24 font-bold uppercase tracking-[-0.01em] text-foreground;
   }
-  .prose-chat h3 {
-    @apply mt-5 text-base font-semibold text-ink-900 dark:text-white;
+  .prose-chat h3,
+  .prose-chat h4 {
+    @apply mt-5 font-heading text-18 font-bold uppercase tracking-[-0.01em] text-foreground;
   }
   .prose-chat ul {
     @apply list-disc space-y-1.5 pl-5;
@@ -79,38 +453,30 @@
     @apply list-decimal space-y-1.5 pl-5;
   }
   .prose-chat a {
-    @apply font-medium text-ink-900 underline decoration-brand decoration-2 underline-offset-2 dark:text-white;
+    @apply font-medium text-foreground underline decoration-primary decoration-2 underline-offset-2;
   }
   .prose-chat strong {
-    @apply font-semibold text-ink-900 dark:text-white;
+    @apply font-medium text-foreground;
   }
   .prose-chat code {
-    @apply rounded bg-ink-100 px-1.5 py-0.5 font-mono text-[13px] dark:bg-ink-800;
+    @apply rounded-sm bg-rm-gray-1 px-1.5 py-0.5 font-caption text-14;
   }
   .prose-chat pre {
-    @apply overflow-x-auto rounded-xl bg-ink-900 p-4 text-[13px] text-ink-50;
+    @apply overflow-x-auto rounded-none border border-border bg-rm-gray-1 p-4 font-caption text-14;
   }
   .prose-chat pre code {
     @apply bg-transparent p-0;
   }
   .prose-chat blockquote {
-    @apply border-l-4 border-brand pl-4 italic text-ink-600 dark:text-ink-300;
+    @apply border-l-2 border-primary pl-4 text-muted-foreground;
   }
   .prose-chat table {
-    @apply w-full border-collapse overflow-hidden rounded-lg text-sm;
+    @apply w-full border-collapse rounded-none text-14;
   }
   .prose-chat th {
-    @apply border border-ink-200 bg-ink-50 px-3 py-2 text-left font-semibold dark:border-ink-800 dark:bg-ink-900;
+    @apply border border-border bg-rm-gray-1 px-3 py-2 text-left font-medium;
   }
   .prose-chat td {
-    @apply border border-ink-200 px-3 py-2 align-top dark:border-ink-800;
-  }
-
-  /* Каркас загрузки. */
-  .skeleton {
-    @apply relative overflow-hidden rounded-md bg-ink-100 dark:bg-ink-800;
-  }
-  .skeleton::after {
-    @apply absolute inset-0 -translate-x-full animate-shimmer bg-gradient-to-r from-transparent via-white/50 to-transparent content-[''] dark:via-white/5;
+    @apply border border-border px-3 py-2 align-top;
   }
 }

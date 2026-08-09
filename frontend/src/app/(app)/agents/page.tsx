@@ -37,8 +37,8 @@ export default function AgentsPage() {
 
   return (
     <div className="mx-auto max-w-5xl px-6 py-8">
-      <h1 className="text-2xl font-semibold text-ink-900 dark:text-white">Команда агентов</h1>
-      <p className="mt-1 text-sm text-ink-500">
+      <h1 className="h3 text-foreground">Команда агентов</h1>
+      <p className="mt-2 text-14 text-muted-foreground">
         Alex сам решает, кого привлечь к задаче. Вам не нужно выбирать агента вручную.
       </p>
 
@@ -49,10 +49,10 @@ export default function AgentsPage() {
             type="button"
             onClick={() => setCategory(item)}
             className={cn(
-              "rounded-full px-3.5 py-1.5 text-sm transition-colors",
+              "h-8 rounded-sm border px-3 font-mono text-12 uppercase tracking-[0.04em] transition-colors duration-fast ease-standard",
               category === item
-                ? "bg-ink-900 text-white dark:bg-white dark:text-ink-900"
-                : "bg-ink-100 text-ink-600 hover:bg-ink-200 dark:bg-ink-800 dark:text-ink-300",
+                ? "border-transparent bg-secondary text-secondary-foreground"
+                : "border-border bg-card text-muted-foreground hover:border-rm-gray-4 hover:bg-rm-gray-1",
             )}
           >
             {item === "all" ? "Все" : (CATEGORY_LABELS[item] ?? item)}
@@ -88,19 +88,19 @@ export default function AgentsPage() {
                   />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <h3 className="font-medium text-ink-900 dark:text-white">{agent.name}</h3>
-                      <Badge variant="outline">
+                      <h3 className="h5 text-foreground">{agent.name}</h3>
+                      <Badge variant="violet-subtle" size="sm">
                         {CATEGORY_LABELS[agent.category] ?? agent.category}
                       </Badge>
                     </div>
-                    <p className="mt-1 text-sm text-ink-500">{agent.description}</p>
+                    <p className="mt-2 text-14 text-muted-foreground">{agent.description}</p>
 
                     {agent.capabilities.length > 0 ? (
                       <ul className="mt-3 flex flex-wrap gap-1.5">
                         {agent.capabilities.slice(0, 4).map((capability) => (
                           <li
                             key={capability}
-                            className="rounded-md bg-ink-100 px-2 py-0.5 text-xs text-ink-600 dark:bg-ink-800 dark:text-ink-300"
+                            className="rounded-sm border border-border bg-rm-gray-1 px-2 py-0.5 text-12 text-muted-foreground"
                           >
                             {capability}
                           </li>
