@@ -4,7 +4,6 @@ const nextConfig = {
   // standalone нужен для минимального production-образа Docker.
   output: "standalone",
   poweredByHeader: false,
-  eslint: { ignoreDuringBuilds: false },
   async headers() {
     return [
       {

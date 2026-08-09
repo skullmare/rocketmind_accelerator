@@ -1,12 +1,15 @@
-import next from "eslint-config-next";
+import nextVitals from "eslint-config-next/core-web-vitals";
+import nextTypescript from "eslint-config-next/typescript";
 
 /**
  * Конфигурация ESLint (flat config).
- * `eslint-config-next` в 16-й версии экспортирует готовый набор правил
- * для App Router, TypeScript и правил доступности.
+ * `core-web-vitals` — правила App Router и доступности, где нарушения Core
+ * Web Vitals считаются ошибками. Правила TypeScript лежат в отдельном
+ * экспорте: без него плагин `@typescript-eslint` не подключается.
  */
 const config = [
-  ...next,
+  ...nextVitals,
+  ...nextTypescript,
   {
     rules: {
       "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_" }],

@@ -95,7 +95,16 @@ services:
     restart: unless-stopped
     environment:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
-      WATCHPACK_POLLING: "true"
+      NEXT_TELEMETRY_DISABLED: "1"
+      # Next следит за деревом маршрутов через watchpack. На Linux события
+      # inotify проходят сквозь bind-mount, и опрос не нужен: он переоткрывает
+      # каждый каталог маршрутов раз в несколько секунд и на тесной машине
+      # роняет dev-сервер по ENOMEM. На macOS и Windows inotify не работает —
+      # там выставьте WATCHPACK_POLLING=true в .env.
+      WATCHPACK_POLLING: ${WATCHPACK_POLLING:-false}
+      # Потолок кучи dev-сервера. Без него V8 ориентируется на память хоста
+      # и растёт, пока выделение не откажет.
+      NODE_OPTIONS: ${FRONTEND_NODE_OPTIONS:---max-old-space-size=1536}
     depends_on: [api]
     ports:
       - "3000:3000"
