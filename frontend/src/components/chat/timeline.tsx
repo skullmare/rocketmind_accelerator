@@ -82,7 +82,7 @@ function TimelineItem({ node, typing }: { node: TimelineNode; typing: boolean })
         <div className="prose-chat py-1">
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{node.text}</ReactMarkdown>
           {typing ? (
-            <span className="ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 animate-pulse bg-brand" />
+            <span className="ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 animate-pulse bg-primary" />
           ) : null}
         </div>
       );
@@ -114,7 +114,7 @@ function TimelineItem({ node, typing }: { node: TimelineNode; typing: boolean })
     case "error":
       return (
         <Rail>
-          <div className="flex items-start gap-2 py-1.5 text-[13px] text-amber-700 dark:text-amber-300">
+          <div className="flex items-start gap-2 py-1.5 text-14 text-terracotta-fg-subtle">
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             {node.message}
           </div>
@@ -126,7 +126,7 @@ function TimelineItem({ node, typing }: { node: TimelineNode; typing: boolean })
 /** Вертикальная направляющая: показывает, что действие принадлежит ходу. */
 function Rail({ children }: { children: React.ReactNode }) {
   return (
-    <div className="border-l-2 border-ink-100 pl-3.5 dark:border-ink-800">{children}</div>
+    <div className="border-l border-border pl-3.5">{children}</div>
   );
 }
 
@@ -145,23 +145,23 @@ function ToolRow({ tool }: { tool: ToolNode }) {
         onClick={() => setExpanded((value) => !value)}
         disabled={!details}
         className={cn(
-          "flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left text-[13px] transition-colors",
-          details && "hover:bg-ink-50 dark:hover:bg-ink-900",
+          "flex w-full items-center gap-2 rounded-sm px-1.5 py-1 text-left text-14 transition-colors duration-fast ease-standard",
+          details && "hover:bg-rm-gray-1",
         )}
       >
-        <Icon className="h-3.5 w-3.5 shrink-0 text-ink-400" />
-        <span className="shrink-0 font-medium text-ink-700 dark:text-ink-200">
+        <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        <span className="shrink-0 font-medium text-foreground">
           {toolLabel(tool)}
         </span>
         {subtitle ? (
-          <span className="min-w-0 flex-1 truncate text-ink-500 dark:text-ink-400">
+          <span className="min-w-0 flex-1 truncate text-muted-foreground">
             {subtitle}
           </span>
         ) : (
           <span className="flex-1" />
         )}
         {tool.duration_seconds ? (
-          <span className="shrink-0 text-xs text-ink-400">
+          <span className="shrink-0 font-caption text-12 text-muted-foreground">
             {formatDuration(tool.duration_seconds)}
           </span>
         ) : null}
@@ -169,7 +169,7 @@ function ToolRow({ tool }: { tool: ToolNode }) {
         {details ? (
           <ChevronRight
             className={cn(
-              "h-3.5 w-3.5 shrink-0 text-ink-300 transition-transform",
+              "h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-fast ease-standard",
               expanded && "rotate-90",
             )}
           />
@@ -177,19 +177,19 @@ function ToolRow({ tool }: { tool: ToolNode }) {
       </button>
 
       {expanded ? (
-        <div className="ml-7 mt-1 space-y-2 border-l border-ink-100 pl-3 dark:border-ink-800">
+        <div className="ml-7 mt-1 space-y-2 border-l border-border pl-3">
           {tool.summary ? (
-            <p className="text-[13px] text-ink-600 dark:text-ink-300">{tool.summary}</p>
+            <p className="text-14 text-muted-foreground">{tool.summary}</p>
           ) : null}
           {tool.sources.length > 0 ? (
             <ul className="space-y-1">
               {tool.sources.map((source) => (
-                <li key={source.url} className="truncate text-xs">
+                <li key={source.url} className="truncate text-12">
                   <a
                     href={source.url}
                     target="_blank"
                     rel="noopener noreferrer nofollow"
-                    className="text-ink-500 underline decoration-ink-300 underline-offset-2 hover:text-ink-800 dark:text-ink-400 dark:hover:text-ink-100"
+                    className="text-muted-foreground underline decoration-rm-gray-4 underline-offset-2 transition-colors duration-fast ease-standard hover:text-foreground"
                   >
                     {source.title || source.url}
                   </a>
@@ -212,11 +212,11 @@ function AgentRow({ agent }: { agent: AgentNode }) {
   const running = agent.status === "running";
 
   return (
-    <div className="my-1.5 overflow-hidden rounded-xl border border-ink-200 bg-ink-50/50 dark:border-ink-800 dark:bg-ink-900/40">
+    <div className="my-1.5 overflow-hidden rounded-lg border border-border bg-rm-gray-1">
       <button
         type="button"
         onClick={() => setExpanded((value) => !value)}
-        className="flex w-full items-start gap-2.5 px-3 py-2.5 text-left transition-colors hover:bg-ink-100/60 dark:hover:bg-ink-900"
+        className="flex w-full items-start gap-2.5 px-3 py-2.5 text-left transition-colors duration-fast ease-standard hover:bg-rm-gray-2"
       >
         <AgentAvatar
           name={agent.agent_name}
@@ -227,45 +227,45 @@ function AgentRow({ agent }: { agent: AgentNode }) {
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <span className="truncate text-[13px] font-semibold text-ink-900 dark:text-white">
+            <span className="truncate text-14 font-medium text-foreground">
               {agent.agent_name}
             </span>
             <AgentStatusIcon status={agent.status} />
             {agent.duration_seconds ? (
-              <span className="text-xs text-ink-400">
+              <span className="font-caption text-12 text-muted-foreground">
                 {formatDuration(agent.duration_seconds)}
               </span>
             ) : null}
             {!expanded && agent.children.length > 0 ? (
-              <span className="text-xs text-ink-400">
+              <span className="text-12 text-muted-foreground">
                 {agent.children.length} {plural(agent.children.length)}
               </span>
             ) : null}
           </div>
-          <p className="mt-0.5 line-clamp-2 text-[13px] text-ink-500 dark:text-ink-400">
+          <p className="mt-0.5 line-clamp-2 text-14 text-muted-foreground">
             {agent.progress || agent.summary || agent.objective}
           </p>
         </div>
 
         <ChevronRight
           className={cn(
-            "mt-1 h-4 w-4 shrink-0 text-ink-300 transition-transform",
+            "mt-1 h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-fast ease-standard",
             expanded && "rotate-90",
           )}
         />
       </button>
 
       {expanded ? (
-        <div className="space-y-2 border-t border-ink-200 px-3 py-2.5 dark:border-ink-800">
+        <div className="space-y-2 border-t border-border px-3 py-2.5">
           {agent.objective ? (
-            <p className="text-[13px] text-ink-600 dark:text-ink-300">
-              <span className="font-medium text-ink-800 dark:text-ink-100">Задача: </span>
+            <p className="text-14 text-muted-foreground">
+              <span className="font-medium text-foreground">Задача: </span>
               {agent.objective}
             </p>
           ) : null}
 
           {agent.children.length > 0 ? (
-            <div className="border-l-2 border-ink-200 pl-2.5 dark:border-ink-800">
+            <div className="border-l border-border pl-2.5">
               {agent.children.map((tool) => (
                 <ToolRow key={tool.id} tool={tool} />
               ))}
@@ -273,7 +273,7 @@ function AgentRow({ agent }: { agent: AgentNode }) {
           ) : null}
 
           {agent.summary ? (
-            <p className="text-[13px] text-ink-700 dark:text-ink-200">{agent.summary}</p>
+            <p className="text-14 text-foreground">{agent.summary}</p>
           ) : null}
 
           {agent.highlights.length > 0 ? (
@@ -281,9 +281,9 @@ function AgentRow({ agent }: { agent: AgentNode }) {
               {agent.highlights.map((item) => (
                 <li
                   key={item}
-                  className="flex items-start gap-2 text-[13px] text-ink-600 dark:text-ink-300"
+                  className="flex items-start gap-2 text-14 text-muted-foreground"
                 >
-                  <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-brand" />
+                  <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-primary" />
                   {item}
                 </li>
               ))}
@@ -300,21 +300,21 @@ function AgentRow({ agent }: { agent: AgentNode }) {
 function ToolStatusIcon({ status }: { status: ToolNode["status"] }) {
   const className = "h-3.5 w-3.5 shrink-0";
   if (status === "running")
-    return <Loader2 className={cn(className, "animate-spin text-brand-600")} />;
-  if (status === "ok") return <Check className={cn(className, "text-success")} />;
+    return <Loader2 className={cn(className, "animate-spin text-yellow-fg-subtle")} />;
+  if (status === "ok") return <Check className={cn(className, "text-green-fg-subtle")} />;
   if (status === "interrupted")
-    return <MinusCircle className={cn(className, "text-ink-400")} />;
-  return <AlertCircle className={cn(className, "text-danger")} />;
+    return <MinusCircle className={cn(className, "text-muted-foreground")} />;
+  return <AlertCircle className={cn(className, "text-destructive")} />;
 }
 
 function AgentStatusIcon({ status }: { status: AgentNode["status"] }) {
   const className = "h-3.5 w-3.5 shrink-0";
   if (status === "running")
-    return <Loader2 className={cn(className, "animate-spin text-brand-600")} />;
-  if (status === "completed") return <Check className={cn(className, "text-success")} />;
+    return <Loader2 className={cn(className, "animate-spin text-yellow-fg-subtle")} />;
+  if (status === "completed") return <Check className={cn(className, "text-green-fg-subtle")} />;
   if (status === "skipped" || status === "interrupted")
-    return <MinusCircle className={cn(className, "text-ink-400")} />;
-  return <AlertCircle className={cn(className, "text-danger")} />;
+    return <MinusCircle className={cn(className, "text-muted-foreground")} />;
+  return <AlertCircle className={cn(className, "text-destructive")} />;
 }
 
 function plural(count: number): string {

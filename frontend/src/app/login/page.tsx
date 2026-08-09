@@ -86,23 +86,25 @@ export default function LoginPage() {
   return (
     <div className="flex min-h-screen">
       {/* Левая половина — смысловая: что это за продукт. */}
-      <aside className="hidden w-1/2 flex-col justify-between bg-ink-950 p-12 text-white lg:flex">
+      <aside className="hidden w-1/2 flex-col justify-between bg-secondary p-12 text-secondary-foreground lg:flex">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand font-bold text-ink-900">
+          <div className="flex h-10 w-10 items-center justify-center rounded-sm bg-primary font-heading text-18 font-extrabold text-primary-foreground">
             R
           </div>
-          <span className="text-lg font-semibold">R-Accelerator</span>
+          <span className="font-heading text-18 font-bold uppercase tracking-[-0.01em]">
+            R-Accelerator
+          </span>
         </div>
 
         <div className="max-w-md">
-          <h1 className="text-4xl font-semibold leading-tight">
+          <h1 className="h2">
             Команда AI-консультантов, которая работает над вашим бизнесом
           </h1>
-          <p className="mt-5 text-ink-300">
+          <p className="mt-5 text-16 opacity-80">
             Alex разбирается в задаче и привлекает нужных специалистов: аналитиков рынка,
             финансистов, маркетологов, продуктологов. Вы видите каждый шаг работы.
           </p>
-          <ul className="mt-8 space-y-3 text-sm text-ink-300">
+          <ul className="mt-8 space-y-3 text-14 opacity-80">
             {[
               "Диалог, а не форма: объясните задачу своими словами",
               "30+ специализированных агентов под разные направления",
@@ -110,30 +112,34 @@ export default function LoginPage() {
               "Готовые документы: бизнес-план, стратегия, финмодель",
             ].map((item) => (
               <li key={item} className="flex items-start gap-2.5">
-                <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-brand" />
+                <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
                 {item}
               </li>
             ))}
           </ul>
         </div>
 
-        <p className="text-sm text-ink-500">Rocketmin · бизнес-консалтинг</p>
+        <p className="font-mono text-12 uppercase tracking-[0.08em] opacity-60">
+          Rocketmind · бизнес-консалтинг
+        </p>
       </aside>
 
       {/* Правая половина — действие. */}
       <main className="flex w-full items-center justify-center px-6 lg:w-1/2">
         <div className="w-full max-w-sm">
           <div className="mb-8 flex items-center gap-2.5 lg:hidden">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand font-bold text-ink-900">
+            <div className="flex h-10 w-10 items-center justify-center rounded-sm bg-primary font-heading text-18 font-extrabold text-primary-foreground">
               R
             </div>
-            <span className="text-lg font-semibold">R-Accelerator</span>
+            <span className="font-heading text-18 font-bold uppercase tracking-[-0.01em]">
+              R-Accelerator
+            </span>
           </div>
 
           {step === "email" ? (
             <form onSubmit={requestCode}>
-              <h2 className="text-2xl font-semibold">Вход в систему</h2>
-              <p className="mb-6 mt-2 text-sm text-ink-500">
+              <h2 className="h3">Вход в систему</h2>
+              <p className="mb-6 mt-2 text-14 text-muted-foreground">
                 Введите рабочую почту — мы отправим код для входа. Пароль не нужен.
               </p>
 
@@ -159,14 +165,14 @@ export default function LoginPage() {
               <button
                 type="button"
                 onClick={() => setStep("email")}
-                className="mb-4 inline-flex items-center gap-1.5 text-sm text-ink-500 hover:text-ink-900"
+                className="link-cta mb-4"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 Изменить адрес
               </button>
 
-              <h2 className="text-2xl font-semibold">Введите код</h2>
-              <p className="mb-6 mt-2 text-sm text-ink-500">
+              <h2 className="h3">Введите код</h2>
+              <p className="mb-6 mt-2 text-14 text-muted-foreground">
                 Мы отправили шестизначный код на <strong>{email}</strong>
               </p>
 
@@ -180,7 +186,7 @@ export default function LoginPage() {
                 placeholder="000000"
                 value={code}
                 onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))}
-                className="text-center text-2xl tracking-[0.5em]"
+                className="h-12 text-center font-caption text-24 tracking-[0.3em]"
                 required
               />
 
@@ -198,7 +204,7 @@ export default function LoginPage() {
                 type="button"
                 onClick={() => requestCode()}
                 disabled={cooldown > 0 || loading}
-                className="mt-4 w-full text-center text-sm text-ink-500 hover:text-ink-900 disabled:opacity-50"
+                className="mt-4 w-full text-center font-mono text-12 uppercase tracking-[0.08em] text-muted-foreground transition-colors duration-fast ease-standard hover:text-foreground disabled:opacity-40"
               >
                 {cooldown > 0 ? `Отправить повторно через ${cooldown} с` : "Отправить код повторно"}
               </button>

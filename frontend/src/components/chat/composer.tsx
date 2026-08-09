@@ -104,10 +104,8 @@ export function Composer({
         if (event.dataTransfer.files.length > 0) void uploadFiles(event.dataTransfer.files);
       }}
       className={cn(
-        "rounded-2xl border bg-white p-2 transition-colors dark:bg-ink-900",
-        dragging
-          ? "border-brand bg-brand-50/50 dark:bg-brand-900/10"
-          : "border-ink-200 dark:border-ink-700",
+        "rounded-lg border bg-card p-2 transition-colors duration-fast ease-standard",
+        dragging ? "border-ring bg-yellow-900" : "border-border",
       )}
     >
       {attachments.length > 0 ? (
@@ -115,16 +113,16 @@ export function Composer({
           {attachments.map((file) => (
             <div
               key={file.id}
-              className="flex items-center gap-2 rounded-lg bg-ink-100 py-1 pl-2.5 pr-1 text-xs dark:bg-ink-800"
+              className="flex items-center gap-2 rounded-sm border border-border bg-rm-gray-1 py-1 pl-2.5 pr-1 text-12"
             >
               <span className="max-w-[180px] truncate">{file.filename}</span>
-              <span className="text-ink-400">{formatBytes(file.size_bytes)}</span>
+              <span className="text-muted-foreground">{formatBytes(file.size_bytes)}</span>
               <button
                 type="button"
                 onClick={() =>
                   setAttachments((current) => current.filter((item) => item.id !== file.id))
                 }
-                className="rounded p-0.5 text-ink-400 hover:bg-ink-200 hover:text-ink-700 dark:hover:bg-ink-700"
+                className="rounded-sm p-0.5 text-muted-foreground transition-colors duration-fast ease-standard hover:bg-rm-gray-2 hover:text-foreground"
                 aria-label={`Убрать ${file.filename}`}
               >
                 <X className="h-3 w-3" />
@@ -149,7 +147,7 @@ export function Composer({
 
         <Button
           variant="ghost"
-          size="icon"
+          size="icon-sm"
           onClick={() => fileInputRef.current?.click()}
           disabled={uploading || disabled}
           aria-label="Прикрепить файл"
@@ -173,15 +171,15 @@ export function Composer({
               ? "Alex работает над предыдущим сообщением…"
               : "Опишите задачу, цель или проблему. Файлы можно перетащить сюда."
           }
-          className="max-h-[220px] flex-1 resize-none bg-transparent py-2 text-[15px] leading-relaxed outline-none placeholder:text-ink-400 disabled:opacity-60"
+          className="max-h-[220px] flex-1 resize-none bg-transparent py-2 text-16 leading-body outline-none placeholder:text-muted-foreground disabled:opacity-40"
         />
 
-        <Button size="icon" onClick={submit} disabled={!canSend} aria-label="Отправить">
+        <Button size="icon-sm" onClick={submit} disabled={!canSend} aria-label="Отправить">
           {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
         </Button>
       </div>
 
-      <p className="px-2 pb-1 pt-1.5 text-[11px] text-ink-400">
+      <p className="px-2 pb-1 pt-1.5 font-caption text-10 text-muted-foreground">
         Enter — отправить, Shift+Enter — новая строка
       </p>
     </div>

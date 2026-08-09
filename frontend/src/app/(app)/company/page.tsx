@@ -10,7 +10,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input, Label, Textarea } from "@/components/ui/input";
+import { Input, Label, Select, Textarea } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import { useCurrentCompany } from "@/lib/store";
@@ -67,7 +67,7 @@ export default function CompanyPage() {
 
   return (
     <div className="mx-auto max-w-4xl space-y-6 px-6 py-8">
-      <h1 className="text-2xl font-semibold text-ink-900 dark:text-white">Компания</h1>
+      <h1 className="h3 text-foreground">Компания</h1>
 
       <Card>
         <CardHeader>
@@ -101,7 +101,7 @@ export default function CompanyPage() {
               disabled={!canManage}
               onChange={(event) => setProfile({ ...profile, description: event.target.value })}
             />
-            <p className="mt-1.5 text-xs text-ink-400">
+            <p className="mt-1.5 text-12 text-muted-foreground">
               Этот текст входит в контекст, с которым работают агенты.
             </p>
           </div>
@@ -122,18 +122,18 @@ export default function CompanyPage() {
           {members.isLoading ? (
             <Skeleton className="h-20" />
           ) : (
-            <ul className="divide-y divide-ink-100 dark:divide-ink-800">
+            <ul className="divide-y divide-border">
               {members.data?.map((member) => (
                 <li key={member.id} className="flex items-center justify-between py-3">
                   <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-ink-900 dark:text-white">
+                    <p className="truncate text-14 font-medium text-foreground">
                       {member.user.full_name ?? member.user.email}
                     </p>
-                    <p className="truncate text-xs text-ink-500">
+                    <p className="truncate text-12 text-muted-foreground">
                       {member.position ?? member.user.email}
                     </p>
                   </div>
-                  <Badge variant={member.role === "owner" ? "brand" : "neutral"}>
+                  <Badge variant={member.role === "owner" ? "yellow-subtle" : "neutral"}>
                     {ROLE_LABELS[member.role]}
                   </Badge>
                 </li>
@@ -142,7 +142,7 @@ export default function CompanyPage() {
           )}
 
           {canManage ? (
-            <div className="mt-4 flex flex-wrap items-end gap-2 border-t border-ink-100 pt-4 dark:border-ink-800">
+            <div className="mt-4 flex flex-wrap items-end gap-2 border-t border-border pt-4">
               <div className="min-w-[220px] flex-1">
                 <Label htmlFor="invite-email">Пригласить по email</Label>
                 <Input
@@ -153,17 +153,18 @@ export default function CompanyPage() {
                   onChange={(event) => setInvite({ ...invite, email: event.target.value })}
                 />
               </div>
-              <select
+              <Select
+                aria-label="Роль приглашаемого участника"
                 value={invite.role}
                 onChange={(event) =>
                   setInvite({ ...invite, role: event.target.value as CompanyRole })
                 }
-                className="h-10 rounded-lg border border-ink-200 bg-white px-3 text-sm dark:border-ink-700 dark:bg-ink-900"
+                className="w-auto"
               >
                 <option value="member">Участник</option>
                 <option value="admin">Администратор</option>
                 <option value="viewer">Наблюдатель</option>
-              </select>
+              </Select>
               <Button
                 onClick={() => inviteMember.mutate()}
                 disabled={!invite.email || inviteMember.isPending}
@@ -186,16 +187,16 @@ export default function CompanyPage() {
           ) : usageByAgent.data && usageByAgent.data.length > 0 ? (
             <ul className="space-y-2">
               {usageByAgent.data.map((row) => (
-                <li key={row.agent_key} className="flex items-center justify-between text-sm">
-                  <span className="text-ink-700 dark:text-ink-200">{row.agent_key}</span>
-                  <span className="text-ink-500">
+                <li key={row.agent_key} className="flex items-center justify-between text-14">
+                  <span className="text-foreground">{row.agent_key}</span>
+                  <span className="text-muted-foreground">
                     {row.calls} вызовов · {formatCost(row.cost_usd)}
                   </span>
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="text-sm text-ink-500">Расходов пока нет.</p>
+            <p className="text-14 text-muted-foreground">Расходов пока нет.</p>
           )}
         </CardContent>
       </Card>

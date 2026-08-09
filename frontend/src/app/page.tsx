@@ -34,8 +34,8 @@ export default function RootPage() {
 
   return (
     <div className="flex min-h-screen items-center justify-center">
-      <div className="flex items-center gap-3 text-ink-400">
-        <span className="h-2 w-2 animate-pulse rounded-full bg-brand" />
+      <div className="flex items-center gap-3 font-mono text-14 uppercase tracking-[0.08em] text-muted-foreground">
+        <span className="h-2 w-2 animate-pulse rounded-full bg-primary" />
         Загрузка
       </div>
     </div>

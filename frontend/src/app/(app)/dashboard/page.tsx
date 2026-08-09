@@ -47,10 +47,8 @@ export default function DashboardPage() {
     <div className="mx-auto max-w-5xl px-6 py-8">
       <div className="mb-8 flex items-end justify-between">
         <div>
-          <h1 className="text-2xl font-semibold text-ink-900 dark:text-white">
-            {current?.company.name}
-          </h1>
-          <p className="mt-1 text-sm text-ink-500">
+          <h1 className="h3 text-foreground">{current?.company.name}</h1>
+          <p className="mt-2 text-14 text-muted-foreground">
             Каждый проект — отдельный рабочий диалог с Alex и его командой.
           </p>
         </div>
@@ -77,7 +75,7 @@ export default function DashboardPage() {
             label="Расход на AI"
             value={formatCost(usage.data.cost_this_month_usd)}
             hint={`бюджет ${formatCost(usage.data.limits.max_cost_usd_per_month)}`}
-            icon={<Wallet className="h-4 w-4 text-ink-400" />}
+            icon={<Wallet className="h-4 w-4 text-muted-foreground" />}
           />
         </div>
       ) : null}
@@ -92,13 +90,15 @@ export default function DashboardPage() {
         <div className="grid gap-4 sm:grid-cols-2">
           {projects.data.map(({ project, message_count, last_activity }) => (
             <Link key={project.id} href={`/projects/${project.id}`}>
-              <Card className="h-full transition-colors hover:border-brand">
+              <Card interactive className="h-full">
                 <CardContent>
-                  <h3 className="font-medium text-ink-900 dark:text-white">{project.name}</h3>
+                  <h3 className="h5 text-foreground">{project.name}</h3>
                   {project.description ? (
-                    <p className="mt-1 line-clamp-2 text-sm text-ink-500">{project.description}</p>
+                    <p className="mt-2 line-clamp-2 text-14 text-muted-foreground">
+                      {project.description}
+                    </p>
                   ) : null}
-                  <div className="mt-4 flex items-center gap-4 text-xs text-ink-400">
+                  <div className="mt-4 flex items-center gap-4 text-12 text-muted-foreground">
                     <span className="flex items-center gap-1.5">
                       <MessageSquare className="h-3.5 w-3.5" />
                       {message_count} сообщений
@@ -144,11 +144,15 @@ function StatCard({
     <Card>
       <CardContent className="py-4">
         <div className="flex items-center justify-between">
-          <span className="text-xs uppercase tracking-wide text-ink-400">{label}</span>
+          <span className="font-mono text-12 uppercase tracking-[0.08em] text-muted-foreground">
+            {label}
+          </span>
           {icon}
         </div>
-        <p className="mt-1.5 text-2xl font-semibold text-ink-900 dark:text-white">{value}</p>
-        <p className="mt-0.5 text-xs text-ink-500">{hint}</p>
+        <p className="mt-2 font-heading text-24 font-bold uppercase tracking-[-0.01em] text-foreground">
+          {value}
+        </p>
+        <p className="mt-0.5 text-12 text-muted-foreground">{hint}</p>
       </CardContent>
     </Card>
   );

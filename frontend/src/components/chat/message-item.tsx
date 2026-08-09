@@ -36,14 +36,14 @@ function UserMessage({ message }: { message: Message }) {
   return (
     <div className="flex justify-end gap-3 py-3 animate-fade-in">
       <div className="max-w-[75%]">
-        <div className="rounded-2xl rounded-tr-sm bg-ink-900 px-4 py-2.5 text-[15px] leading-relaxed text-white dark:bg-ink-100 dark:text-ink-900">
+        <div className="rounded-lg rounded-tr-sm bg-secondary px-4 py-2.5 text-16 leading-body text-secondary-foreground">
           <p className="whitespace-pre-wrap break-words">{message.content}</p>
         </div>
 
         {message.attachments.length > 0 ? (
           <div className="mt-2 flex flex-wrap justify-end gap-1.5">
             {message.attachments.map((attachment) => (
-              <Badge key={attachment.file_id} variant="outline">
+              <Badge key={attachment.file_id} variant="neutral" size="sm">
                 <Paperclip className="h-3 w-3" />
                 {attachment.filename}
               </Badge>
@@ -51,12 +51,12 @@ function UserMessage({ message }: { message: Message }) {
           </div>
         ) : null}
 
-        <p className="mt-1 text-right text-xs text-ink-400">
+        <p className="mt-1 text-right font-caption text-12 text-muted-foreground">
           {formatRelative(message.created_at)}
         </p>
       </div>
 
-      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-ink-100 text-ink-500 dark:bg-ink-800 dark:text-ink-300">
+      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-border bg-rm-gray-1 text-muted-foreground">
         <UserIcon className="h-4 w-4" />
       </div>
     </div>
@@ -84,22 +84,24 @@ function AssistantMessage({
 
       <div className="min-w-0 flex-1">
         <div className="mb-1 flex items-center gap-2">
-          <span className="text-sm font-semibold text-ink-900 dark:text-white">Alex</span>
+          <span className="h5 text-foreground">Alex</span>
           {message.meta.agents_used && message.meta.agents_used.length > 0 ? (
-            <Badge variant="neutral">
+            <Badge variant="violet-subtle" size="sm">
               {message.meta.agents_used.length} агент
               {message.meta.agents_used.length > 1 ? "ов" : ""}
             </Badge>
           ) : null}
           {message.meta.cost_usd ? (
-            <span className="text-xs text-ink-400">{formatCost(message.meta.cost_usd)}</span>
+            <span className="font-caption text-12 text-muted-foreground">
+              {formatCost(message.meta.cost_usd)}
+            </span>
           ) : null}
         </div>
 
         {hasPipeline ? <Timeline nodes={nodes} streaming={streaming} /> : null}
 
         {failed ? (
-          <div className="mt-2 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900/50 dark:bg-red-900/20 dark:text-red-200">
+          <div className="mt-2 flex items-start gap-2 rounded-lg border border-red-700 bg-red-900 p-3 text-14 text-red-fg-subtle">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{message.content || "Не удалось получить ответ."}</span>
           </div>
@@ -109,13 +111,13 @@ function AssistantMessage({
           <div className={cn("prose-chat", streaming && "after:animate-pulse")}>
             <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
             {streaming ? (
-              <span className="ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 animate-pulse bg-brand" />
+              <span className="ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 animate-pulse bg-primary" />
             ) : null}
           </div>
         ) : null}
 
         {message.status === "cancelled" ? (
-          <p className="mt-2 text-[13px] text-ink-400">Выполнение остановлено.</p>
+          <p className="mt-2 text-14 text-muted-foreground">Выполнение остановлено.</p>
         ) : null}
 
         {/* Документы показываются отдельно, только если пайплайна нет. */}

@@ -2,11 +2,27 @@ import * as React from "react";
 
 import { cn } from "@/lib/utils";
 
-export function Card({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
+/**
+ * Карточка по разделу 6.3 дизайн-системы Rocketmind.
+ *
+ * Поверхность с контентом внутри — скругление 8px (`rounded-lg`), фон `--card`,
+ * бордер `--border`. Теней нет: иерархия строится на разнице фонов карточки и
+ * страницы, бордере и отступах.
+ *
+ * `interactive` включает hover-состояние — только для карточек, которые
+ * действительно ведут куда-то по клику.
+ */
+export function Card({
+  className,
+  interactive = false,
+  ...props
+}: React.HTMLAttributes<HTMLDivElement> & { interactive?: boolean }) {
   return (
     <div
       className={cn(
-        "rounded-xl border border-ink-200 bg-white dark:border-ink-800 dark:bg-ink-900",
+        "rounded-lg border border-border bg-card text-card-foreground",
+        interactive &&
+          "cursor-pointer transition-colors duration-fast ease-standard hover:border-muted-foreground",
         className,
       )}
       {...props}
@@ -15,15 +31,24 @@ export function Card({ className, ...props }: React.HTMLAttributes<HTMLDivElemen
 }
 
 export function CardHeader({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("border-b border-ink-100 p-5 dark:border-ink-800", className)} {...props} />;
+  return <div className={cn("border-b border-border p-5", className)} {...props} />;
 }
 
+/** Заголовок карточки — H4 по типографике DS: Roboto Condensed, uppercase. */
 export function CardTitle({ className, ...props }: React.HTMLAttributes<HTMLHeadingElement>) {
-  return <h3 className={cn("font-semibold text-ink-900 dark:text-white", className)} {...props} />;
+  return (
+    <h3
+      className={cn(
+        "font-heading text-18 font-bold uppercase tracking-[-0.01em] text-foreground",
+        className,
+      )}
+      {...props}
+    />
+  );
 }
 
 export function CardDescription({ className, ...props }: React.HTMLAttributes<HTMLParagraphElement>) {
-  return <p className={cn("mt-1 text-sm text-ink-500 dark:text-ink-400", className)} {...props} />;
+  return <p className={cn("mt-1 text-14 text-muted-foreground", className)} {...props} />;
 }
 
 export function CardContent({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {

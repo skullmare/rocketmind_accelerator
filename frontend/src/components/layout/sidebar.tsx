@@ -71,31 +71,31 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   };
 
   return (
-    <div className="flex h-full w-64 shrink-0 flex-col border-r border-ink-800 bg-ink-950 text-ink-200">
+    <div className="flex h-full w-64 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground">
       {/* Логотип и переключатель компаний */}
-      <div className="border-b border-ink-800 p-3">
+      <div className="border-b border-sidebar-border p-3">
         <Link href="/dashboard" className="mb-3 flex items-center gap-2.5 px-1">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand text-sm font-bold text-ink-900">
+          <div className="flex h-8 w-8 items-center justify-center rounded-sm bg-primary font-heading text-16 font-extrabold text-primary-foreground">
             R
           </div>
-          <span className="font-semibold text-white">R-Accelerator</span>
+          <span className="h5 text-sidebar-foreground">R-Accelerator</span>
         </Link>
 
         <div className="relative">
           <button
             type="button"
             onClick={() => setSwitcherOpen((value) => !value)}
-            className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm hover:bg-ink-900"
+            className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-14 transition-colors duration-fast ease-standard hover:bg-sidebar-accent"
           >
-            <Building2 className="h-4 w-4 shrink-0 text-ink-400" />
+            <Building2 className="h-4 w-4 shrink-0 text-muted-foreground" />
             <span className="min-w-0 flex-1 truncate">
               {current?.company.name ?? "Выберите компанию"}
             </span>
-            <ChevronDown className="h-3.5 w-3.5 text-ink-500" />
+            <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
           </button>
 
           {switcherOpen ? (
-            <div className="absolute z-20 mt-1 w-full overflow-hidden rounded-lg border border-ink-800 bg-ink-900 shadow-xl">
+            <div className="absolute z-20 mt-1 w-full overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground">
               {companies.map((item) => (
                 <button
                   key={item.company.id}
@@ -106,12 +106,12 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
                     router.push("/dashboard");
                   }}
                   className={cn(
-                    "block w-full px-3 py-2 text-left text-sm hover:bg-ink-800",
-                    item.company.id === current?.company.id && "text-brand",
+                    "block w-full px-3 py-2 text-left text-14 transition-colors duration-fast ease-standard hover:bg-rm-gray-2",
+                    item.company.id === current?.company.id && "bg-rm-gray-1 font-medium",
                   )}
                 >
                   <span className="block truncate">{item.company.name}</span>
-                  <span className="text-xs text-ink-500">{item.role}</span>
+                  <span className="text-12 text-muted-foreground">{item.role}</span>
                 </button>
               ))}
             </div>
@@ -129,8 +129,10 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
               href={item.href}
               onClick={onNavigate}
               className={cn(
-                "flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors",
-                active ? "bg-ink-900 font-medium text-white" : "hover:bg-ink-900 hover:text-white",
+                "flex items-center gap-2.5 rounded-sm px-2.5 py-2 font-mono text-14 uppercase tracking-[0.04em] transition-colors duration-fast ease-standard",
+                active
+                  ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                  : "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
               )}
             >
               <item.icon className="h-4 w-4" />
@@ -144,10 +146,10 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
             href="/admin"
             onClick={onNavigate}
             className={cn(
-              "flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors",
+              "flex items-center gap-2.5 rounded-sm px-2.5 py-2 font-mono text-14 uppercase tracking-[0.04em] transition-colors duration-fast ease-standard",
               pathname.startsWith("/admin")
-                ? "bg-ink-900 font-medium text-white"
-                : "hover:bg-ink-900 hover:text-white",
+                ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                : "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
             )}
           >
             <Settings2 className="h-4 w-4" />
@@ -159,14 +161,14 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
       {/* Список проектов */}
       <div className="min-h-0 flex-1 overflow-y-auto px-3">
         <div className="mb-2 flex items-center justify-between px-2.5">
-          <span className="text-xs font-medium uppercase tracking-wide text-ink-500">
+          <span className="font-mono text-12 uppercase tracking-[0.08em] text-muted-foreground">
             Проекты
           </span>
           <button
             type="button"
             onClick={() => createProject.mutate()}
             disabled={!current || createProject.isPending}
-            className="rounded p-1 text-ink-400 hover:bg-ink-900 hover:text-brand disabled:opacity-40"
+            className="rounded-sm p-1 text-muted-foreground transition-colors duration-fast ease-standard hover:bg-sidebar-accent hover:text-foreground disabled:opacity-40"
             aria-label="Создать проект"
           >
             <MessageSquarePlus className="h-4 w-4" />
@@ -182,18 +184,20 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
                 href={`/projects/${project.id}`}
                 onClick={onNavigate}
                 className={cn(
-                  "block rounded-lg px-2.5 py-2 text-sm transition-colors",
-                  active ? "bg-ink-900 text-white" : "hover:bg-ink-900 hover:text-white",
+                  "block rounded-sm px-2.5 py-2 text-14 transition-colors duration-fast ease-standard",
+                  active
+                    ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                    : "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
                 )}
               >
                 <span className="block truncate">{project.name}</span>
-                <span className="text-xs text-ink-500">{formatRelative(last_activity)}</span>
+                <span className="text-12 text-muted-foreground">{formatRelative(last_activity)}</span>
               </Link>
             );
           })}
 
           {projects.isSuccess && projects.data.length === 0 ? (
-            <p className="px-2.5 py-3 text-xs text-ink-500">
+            <p className="px-2.5 py-3 text-12 text-muted-foreground">
               Проектов пока нет. Создайте первый — это чат с Alex.
             </p>
           ) : null}
@@ -201,15 +205,15 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
       </div>
 
       {/* Пользователь */}
-      <div className="border-t border-ink-800 p-3">
+      <div className="border-t border-sidebar-border p-3">
         <div className="flex items-center gap-2 px-1">
           <div className="min-w-0 flex-1">
-            <p className="truncate text-sm text-white">{user?.full_name ?? user?.email}</p>
+            <p className="truncate text-14 text-foreground">{user?.full_name ?? user?.email}</p>
             {user?.full_name ? (
-              <p className="truncate text-xs text-ink-500">{user.email}</p>
+              <p className="truncate text-12 text-muted-foreground">{user.email}</p>
             ) : null}
           </div>
-          <Button variant="ghost" size="icon" onClick={logout} aria-label="Выйти">
+          <Button variant="ghost" size="icon-sm" onClick={logout} aria-label="Выйти">
             <LogOut className="h-4 w-4" />
           </Button>
         </div>

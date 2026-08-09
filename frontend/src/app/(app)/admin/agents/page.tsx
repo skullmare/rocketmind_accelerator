@@ -19,7 +19,7 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Input, Label, Textarea } from "@/components/ui/input";
+import { Input, Label, Select, Textarea } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import type { AdminAgent } from "@/lib/types";
@@ -105,7 +105,9 @@ export default function AdminAgentsPage() {
     <div className="grid gap-6 lg:grid-cols-[300px_1fr]">
       {/* Список агентов */}
       <div className="space-y-2">
-        <p className="text-sm font-medium">Агенты ({agents.data?.length ?? 0})</p>
+        <p className="font-mono text-12 uppercase tracking-[0.08em] text-muted-foreground">
+          Агенты ({agents.data?.length ?? 0})
+        </p>
 
         <div className="max-h-[70vh] space-y-1 overflow-y-auto pr-1">
           {agents.data?.map((agent) => (
@@ -117,18 +119,26 @@ export default function AdminAgentsPage() {
                 setDraft({});
               }}
               className={cn(
-                "w-full rounded-lg border px-3 py-2 text-left text-sm transition-colors",
+                "w-full rounded-sm border px-3 py-2 text-left text-14 transition-colors duration-fast ease-standard",
                 agent.id === selectedId
-                  ? "border-brand bg-brand-50 dark:bg-brand-900/20"
-                  : "border-ink-200 hover:bg-ink-50 dark:border-ink-800 dark:hover:bg-ink-900",
+                  ? "border-ring bg-yellow-900"
+                  : "border-border hover:border-rm-gray-4 hover:bg-rm-gray-1",
               )}
             >
               <span className="flex items-center gap-2">
                 <span className="truncate font-medium">{agent.name}</span>
-                {agent.is_system ? <Badge variant="brand">Alex</Badge> : null}
-                {!agent.is_active ? <Badge variant="neutral">выкл</Badge> : null}
+                {agent.is_system ? (
+                  <Badge variant="yellow-subtle" size="sm">
+                    Alex
+                  </Badge>
+                ) : null}
+                {!agent.is_active ? (
+                  <Badge variant="neutral" size="sm">
+                    выкл
+                  </Badge>
+                ) : null}
               </span>
-              <span className="mt-0.5 block truncate font-mono text-xs text-ink-400">
+              <span className="mt-0.5 block truncate font-caption text-12 text-muted-foreground">
                 {agent.key}
               </span>
             </button>
@@ -140,24 +150,24 @@ export default function AdminAgentsPage() {
       <Card>
         <CardContent>
           {!selected ? (
-            <p className="py-16 text-center text-sm text-ink-500">
+            <p className="py-16 text-center text-14 text-muted-foreground">
               Выберите агента слева, чтобы изменить его настройки.
             </p>
           ) : (
             <div className="space-y-5">
               <div className="flex items-start justify-between gap-4">
                 <div className="min-w-0">
-                  <h2 className="text-lg font-semibold">{selected.name}</h2>
-                  <p className="font-mono text-xs text-ink-400">{selected.key}</p>
-                  <p className="mt-1 text-xs text-ink-500">
+                  <h2 className="h5 text-foreground">{selected.name}</h2>
+                  <p className="font-caption text-12 text-muted-foreground">{selected.key}</p>
+                  <p className="mt-1 text-12 text-muted-foreground">
                     Модель: {modelName(selected.model_id)}
                   </p>
                 </div>
                 {selected.is_system ? (
-                  <Badge variant="brand">Системный агент — удаление запрещено</Badge>
+                  <Badge variant="yellow-subtle">Системный агент — удаление запрещено</Badge>
                 ) : (
                   <Button
-                    variant="danger"
+                    variant="destructive"
                     size="sm"
                     onClick={() => remove.mutate(selected.id)}
                     disabled={remove.isPending}
@@ -194,7 +204,7 @@ export default function AdminAgentsPage() {
                 <Textarea
                   id="agent-prompt"
                   rows={12}
-                  className="font-mono text-[13px]"
+                  className="font-caption text-14"
                   value={draft.system_prompt ?? selected.system_prompt}
                   onChange={(event) => setDraft({ ...draft, system_prompt: event.target.value })}
                 />
@@ -203,13 +213,12 @@ export default function AdminAgentsPage() {
               <div className="grid gap-4 sm:grid-cols-3">
                 <div>
                   <Label htmlFor="agent-model">Модель</Label>
-                  <select
+                  <Select
                     id="agent-model"
                     value={draft.model_id ?? selected.model_id ?? ""}
                     onChange={(event) =>
                       setDraft({ ...draft, model_id: event.target.value || null })
                     }
-                    className="h-10 w-full rounded-lg border border-ink-200 bg-white px-3 text-sm dark:border-ink-700 dark:bg-ink-900"
                   >
                     <option value="">Модель по умолчанию</option>
                     {models.data?.map((model) => (
@@ -218,7 +227,7 @@ export default function AdminAgentsPage() {
                         {model.is_default ? " (по умолчанию)" : ""}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
 
                 <div>
@@ -278,7 +287,7 @@ export default function AdminAgentsPage() {
                 onToggle={(ids) => toggleKnowledge.mutate(ids)}
               />
 
-              <div className="flex items-center gap-3 border-t border-ink-100 pt-4 dark:border-ink-800">
+              <div className="flex items-center gap-3 border-t border-border pt-4">
                 <Button onClick={() => save.mutate()} disabled={!hasChanges || save.isPending}>
                   {save.isPending ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -289,7 +298,7 @@ export default function AdminAgentsPage() {
                 </Button>
                 {hasChanges ? (
                   <>
-                    <span className="text-xs text-ink-500">Есть несохранённые изменения</span>
+                    <span className="text-12 text-muted-foreground">Есть несохранённые изменения</span>
                     <Button variant="ghost" size="sm" onClick={() => setDraft({})}>
                       Отменить
                     </Button>
@@ -326,14 +335,16 @@ function ToggleGroup({
     <div>
       <div className="mb-1.5 flex items-center gap-2">
         <Label className="mb-0">{title}</Label>
-        <span className="text-xs text-ink-400">
+        <span className="text-12 text-muted-foreground">
           подключено: {selectedIds.length} из {items.length}
         </span>
-        {pending ? <Loader2 className="h-3 w-3 animate-spin text-brand-600" /> : null}
+        {pending ? (
+          <Loader2 className="h-3 w-3 animate-spin text-yellow-fg-subtle" />
+        ) : null}
       </div>
 
       {items.length === 0 ? (
-        <p className="text-sm text-ink-500">Пока нечего подключать.</p>
+        <p className="text-14 text-muted-foreground">Пока нечего подключать.</p>
       ) : (
         <div className="flex flex-wrap gap-2">
           {items.map((item) => {
@@ -351,23 +362,23 @@ function ToggleGroup({
                   )
                 }
                 className={cn(
-                  "flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm transition-colors disabled:opacity-50",
+                  "flex items-center gap-2 rounded-sm border px-3 py-1.5 text-14 transition-colors duration-fast ease-standard disabled:opacity-40",
                   isOn
-                    ? "border-brand bg-brand-50 font-medium dark:bg-brand-900/20"
-                    : "border-ink-200 hover:border-ink-300 dark:border-ink-700",
+                    ? "border-ring bg-yellow-900 font-medium"
+                    : "border-border hover:border-rm-gray-4 hover:bg-rm-gray-1",
                 )}
               >
-                {isOn ? <Check className="h-3.5 w-3.5 text-brand-700" /> : null}
+                {isOn ? <Check className="h-3.5 w-3.5 text-yellow-fg-subtle" /> : null}
                 {item.label}
                 {item.note ? (
-                  <span className="text-xs text-ink-400">{item.note}</span>
+                  <span className="text-12 text-muted-foreground">{item.note}</span>
                 ) : null}
               </button>
             );
           })}
         </div>
       )}
-      <p className="mt-1.5 text-xs text-ink-400">{hint}</p>
+      <p className="mt-1.5 text-12 text-muted-foreground">{hint}</p>
     </div>
   );
 }

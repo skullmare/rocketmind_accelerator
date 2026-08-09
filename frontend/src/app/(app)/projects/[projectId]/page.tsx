@@ -166,25 +166,25 @@ export default function ProjectChatPage() {
   return (
     <div className="flex h-full flex-col">
       {/* Шапка проекта */}
-      <header className="flex items-center justify-between border-b border-ink-200 px-6 py-3 dark:border-ink-800">
+      <header className="flex items-center justify-between border-b border-border px-6 py-3">
         <div className="min-w-0">
-          <h1 className="truncate font-semibold text-ink-900 dark:text-white">
-            {project.data?.name}
-          </h1>
+          <h1 className="h5 truncate text-foreground">{project.data?.name}</h1>
           {project.data?.goal ? (
-            <p className="truncate text-xs text-ink-500">{project.data.goal}</p>
+            <p className="truncate text-12 text-muted-foreground">{project.data.goal}</p>
           ) : null}
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
           {isWorking ? (
-            <Badge variant="brand">
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-brand-700" />
+            <Badge variant="yellow-subtle">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />
               Alex работает
             </Badge>
           ) : null}
           {stream.costUsd > 0 ? (
-            <span className="text-xs text-ink-400">{formatCost(stream.costUsd)}</span>
+            <span className="font-caption text-12 text-muted-foreground">
+              {formatCost(stream.costUsd)}
+            </span>
           ) : null}
         </div>
       </header>
@@ -223,9 +223,9 @@ export default function ProjectChatPage() {
                         key={suggestion}
                         type="button"
                         onClick={() => void sendMessage(suggestion, [])}
-                        className="flex items-center gap-2.5 rounded-xl border border-ink-200 px-4 py-3 text-left text-sm transition-colors hover:border-brand hover:bg-brand-50/50 dark:border-ink-800 dark:hover:bg-brand-900/10"
+                        className="flex items-center gap-2.5 rounded-lg border border-border bg-card px-4 py-3 text-left text-14 transition-colors duration-fast ease-standard hover:border-ring hover:bg-yellow-900"
                       >
-                        <Sparkles className="h-4 w-4 shrink-0 text-brand-600" />
+                        <Sparkles className="h-4 w-4 shrink-0 text-yellow-fg-subtle" />
                         {suggestion}
                       </button>
                     ))}
@@ -251,7 +251,7 @@ export default function ProjectChatPage() {
             ) : null}
 
             {stream.error ? (
-              <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900/50 dark:bg-amber-900/20 dark:text-amber-200">
+              <div className="mt-3 flex items-start gap-2 rounded-lg border border-terracotta-700 bg-terracotta-900 p-3 text-14 text-terracotta-fg-subtle">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                 {stream.error}
               </div>
@@ -265,7 +265,7 @@ export default function ProjectChatPage() {
             type="button"
             onClick={scrollToBottom}
             aria-label="К последнему сообщению"
-            className="absolute bottom-4 left-1/2 flex h-9 w-9 -translate-x-1/2 items-center justify-center rounded-full border border-ink-200 bg-white text-ink-600 shadow-lg transition-colors hover:text-ink-900 dark:border-ink-700 dark:bg-ink-900 dark:text-ink-300 dark:hover:text-white"
+            className="absolute bottom-4 left-1/2 flex h-10 w-10 -translate-x-1/2 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition-colors duration-fast ease-standard hover:border-rm-gray-4 hover:text-foreground"
           >
             <ArrowDown className="h-4 w-4" />
           </button>
@@ -273,7 +273,7 @@ export default function ProjectChatPage() {
       </div>
 
       {/* Ввод */}
-      <div className="border-t border-ink-200 px-6 py-4 dark:border-ink-800">
+      <div className="border-t border-border px-6 py-4">
         <div className="mx-auto max-w-3xl">
           {project.data ? (
             <Composer
