@@ -15,12 +15,13 @@ backend/app/
 │   ├── security.py         JWT, argon2, Fernet
 │   ├── errors.py           доменные исключения → HTTP-ответы
 │   ├── net.py              SSRF-guard для исходящих запросов
+│   ├── permissions.py      права администрирования (закрытый список)
 │   ├── rate_limit.py       лимиты на Redis
 │   └── redis.py            клиент Redis
 ├── db/
 │   ├── base.py             Base, миксины, соглашения об именах ограничений
 │   ├── session.py          движок и фабрика сессий
-│   ├── seed.py             первичное наполнение (агенты, инструменты, модели)
+│   ├── seed.py             первичное наполнение (роль, агенты, инструменты, модели)
 │   └── models/             ORM-модели по доменам
 ├── schemas/                Pydantic DTO — граница API
 ├── api/
@@ -61,7 +62,9 @@ routes → services → {models, ai, storage, knowledge, billing}
 
 | Таблица | Назначение | Ключевые поля |
 |---|---|---|
-| `users` | Пользователи | `email`, `about`, `is_platform_admin` |
+| `users` | Пользователи | `email`, `about`, `is_platform_admin` (производный от системной роли) |
+| `roles` | Роли администрирования | `key`, `name`, `permissions` (JSONB), `is_system` |
+| `user_roles` | Выданные пользователю роли | `user_id`, `role_id`, `granted_by` |
 | `auth_codes` | Одноразовые коды входа | `code_hash`, `expires_at`, `attempts` |
 | `user_sessions` | Сессии = refresh-токены | `refresh_token_hash`, `revoked_at` |
 | `companies` | Компании (арендаторы) | `slug`, `industry`, `stage`, `context` |
@@ -191,9 +194,42 @@ routes → services → {models, ai, storage, knowledge, billing}
 | POST | `/admin/models` | Подключить модель каталога (в теле только `model_key`) |
 | POST | `/admin/models/sync` | Обновить цены подключённых моделей |
 | CRUD | `/admin/knowledge-bases`, `/admin/documents` | Знания |
+| GET | `/admin/permissions` | Список прав с подписями — для формы роли |
+| CRUD | `/admin/roles` | Роли: набор прав. Системная роль только для чтения |
+| GET | `/admin/users` | Пользователи: роли и остаток личного баланса |
+| PUT | `/admin/users/{id}/roles` | Заменить набор ролей пользователя |
+| PATCH | `/admin/users/{id}/active` | Включить или отключить учётную запись |
+| GET | `/admin/users/{id}/balance` | Личный баланс и журнал движений |
+| POST | `/admin/users/{id}/balance/topup` | Пополнить личный баланс |
 | GET | `/admin/knowledge-bases/{id}/available-files` | Ранее загруженные документы для переиспользования (`purpose = knowledge_document`) |
 | POST | `/admin/knowledge-bases/{id}/documents/from-file` | Подключить загруженный файл ссылкой |
 | GET | `/admin/stats`, `/admin/audit` | Мониторинг |
+
+#### Права администрирования
+
+Каждый маршрут `/admin/*` закрыт своим правом; право приходит из ролей
+пользователя (`app/services/access.py`, зависимости в `app/api/deps.py`).
+
+| Право | Что открывает |
+|---|---|
+| `agents.manage` | `/admin/agents/*` |
+| `tools.manage` | `/admin/tools/*` |
+| `models.manage` | `/admin/models/*` |
+| `knowledge.manage` | `/admin/knowledge-bases/*`, `/admin/documents/*` |
+| `roles.manage` | Создание и изменение ролей |
+| `users.manage` | Список пользователей, выдача ролей, отключение учётных записей |
+| `billing.manage` | Просмотр и пополнение личных балансов |
+| `audit.view` | `/admin/stats`, `/admin/audit` |
+
+`GET /admin/users` доступен по любому из прав `users.manage` или
+`billing.manage`: один и тот же список обслуживает два раздела интерфейса.
+`GET /admin/permissions` доступен любому администратору — иначе нельзя
+показать, какие права выданы, а собрать роль всё равно может только
+держатель `roles.manage`.
+
+Системная роль (`system_administrator`) содержит все права и защищена от
+изменения и удаления. `RoleService.ensure_system_role()` при каждом запуске
+сида дополняет её правами, появившимися в новой версии.
 
 #### Назначение файла (`files.purpose`)
 
@@ -358,6 +394,10 @@ make migrate                 # применить
 Правила: только через Alembic; ручной SQL в проде не выполняем; циклические
 внешние ключи создаются через `use_alter`; индексы pgvector (HNSW) создаются
 `op.execute` — Alembic их не генерирует.
+
+Миграция `0008_roles_permissions` создаёт роли и выдаёт системную роль тем,
+у кого стоял флаг `is_platform_admin`: после обновления доступ к админке не
+теряется.
 
 ---
 

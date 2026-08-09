@@ -41,7 +41,7 @@ from app.db.models.enums import (
     StepStatus,
     UsageKind,
 )
-from app.db.models.identity import AuthCode, User, UserSession
+from app.db.models.identity import AuthCode, Role, User, UserRole, UserSession
 from app.db.models.knowledge import (
     EMBEDDING_DIM,
     Document,
@@ -84,6 +84,7 @@ __all__ = [
     "PaymentStatus",
     "Project",
     "ProjectStatus",
+    "Role",
     "Run",
     "RunEvent",
     "RunStatus",
@@ -96,5 +97,6 @@ __all__ = [
     "User",
     "UserBalance",
     "UserBalanceEntry",
+    "UserRole",
     "UserSession",
 ]

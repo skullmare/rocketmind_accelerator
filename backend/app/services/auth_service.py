@@ -18,7 +18,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import desc, select, update
+from sqlalchemy import desc, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -34,6 +34,7 @@ from app.core.security import (
 )
 from app.db.models import AuthCode, OtpPurpose, User, UserSession
 from app.services.email_service import EmailService
+from app.services.role_service import RoleService
 
 log = get_logger(__name__)
 
@@ -148,14 +149,32 @@ class AuthService:
         if user is not None:
             return user, False
 
-        user = User(
-            email=email,
-            is_platform_admin=email == self._settings.bootstrap_admin_email.lower(),
-        )
+        user = User(email=email)
         self._session.add(user)
         await self._session.flush()
+
+        if await self._is_first_administrator(email):
+            await RoleService(self._session).grant_system_role(user)
+
         log.info("user_registered", user_id=str(user.id))
         return user, True
+
+    async def _is_first_administrator(self, email: str) -> bool:
+        """Должен ли этот пользователь получить системную роль.
+
+        Роль системного администратора выдаётся при инициализации системы:
+        либо тому, чей адрес указан в `BOOTSTRAP_ADMIN_EMAIL`, либо самому
+        первому зарегистрировавшемуся, если такой адрес не настроен.
+
+        Проверка «пользователь в системе один» намеренно строже, чем
+        «администраторов пока нет»: иначе администратор, снявший с себя
+        роль, невольно раздал бы её следующему зарегистрировавшемуся.
+        """
+        if email == self._settings.bootstrap_admin_email.strip().lower():
+            return True
+
+        total = await self._session.scalar(select(func.count(User.id)))
+        return int(total or 0) <= 1
 
     # --- Токены -------------------------------------------------------------
 

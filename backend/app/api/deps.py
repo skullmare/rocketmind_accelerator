@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Annotated
 from uuid import UUID
 
@@ -22,6 +22,7 @@ from app.billing.usage import UsageService
 from app.billing.user_balance import UserBalanceService
 from app.core.config import Settings, get_settings
 from app.core.errors import AuthenticationError
+from app.core.permissions import Permission
 from app.core.rate_limit import RateLimiter
 from app.core.redis import get_redis
 from app.db.models import CompanyRole, Project, Run, StoredFile, User
@@ -36,6 +37,8 @@ from app.services.document_service import DocumentService
 from app.services.email_service import EmailService, create_email_backend
 from app.services.file_service import FileService
 from app.services.project_service import ProjectService
+from app.services.role_service import RoleService
+from app.services.user_admin_service import UserAdminService
 from app.storage.s3 import S3Storage
 
 ACCESS_COOKIE = "raccel_access"
@@ -155,6 +158,18 @@ def get_agent_avatar_service(
     return AgentAvatarService(session, files, settings)
 
 
+def get_role_service(session: DBDep) -> RoleService:
+    return RoleService(session)
+
+
+def get_user_admin_service(
+    session: DBDep,
+    roles: Annotated[RoleService, Depends(get_role_service)],
+    balances: Annotated[UserBalanceService, Depends(get_user_balance_service)],
+) -> UserAdminService:
+    return UserAdminService(session, roles, balances)
+
+
 def get_event_bus(redis: RedisDep) -> EventBus:
     return EventBus(redis)
 
@@ -178,6 +193,8 @@ ConversationServiceDep = Annotated[ConversationService, Depends(get_conversation
 FileServiceDep = Annotated[FileService, Depends(get_file_service)]
 DocumentServiceDep = Annotated[DocumentService, Depends(get_document_service)]
 AgentAvatarDep = Annotated[AgentAvatarService, Depends(get_agent_avatar_service)]
+RoleServiceDep = Annotated[RoleService, Depends(get_role_service)]
+UserAdminDep = Annotated[UserAdminService, Depends(get_user_admin_service)]
 EventBusDep = Annotated[EventBus, Depends(get_event_bus)]
 RateLimiterDep = Annotated[RateLimiter, Depends(get_rate_limiter)]
 
@@ -209,13 +226,50 @@ async def get_current_user(request: Request, auth: AuthServiceDep) -> User:
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
-async def get_platform_admin(user: CurrentUser) -> User:
-    """Требует прав администратора платформы."""
-    AccessService.require_platform_admin(user)
+def require_permission(permission: Permission) -> Callable[..., Awaitable[User]]:
+    """Строит зависимость, требующую конкретное право администрирования.
+
+    Право проверяется по ролям пользователя (`app/services/access.py`).
+    Один маршрут — одно право: так список разделов в интерфейсе и список
+    доступных маршрутов задаются одним и тем же перечислением.
+    """
+
+    async def dependency(user: CurrentUser, access: AccessDep) -> User:
+        await access.require_permission(user, permission)
+        return user
+
+    return dependency
+
+
+def require_any_of(*permissions: Permission) -> Callable[..., Awaitable[User]]:
+    """Строит зависимость, требующую хотя бы одно из перечисленных прав."""
+
+    async def dependency(user: CurrentUser, access: AccessDep) -> User:
+        await access.require_any_of(user, *permissions)
+        return user
+
+    return dependency
+
+
+async def get_admin_user(user: CurrentUser, access: AccessDep) -> User:
+    """Требует хотя бы одно право администрирования — вход в админ-панель."""
+    await access.require_any_permission(user)
     return user
 
 
-AdminUser = Annotated[User, Depends(get_platform_admin)]
+AdminUser = Annotated[User, Depends(get_admin_user)]
+AgentsAdmin = Annotated[User, Depends(require_permission(Permission.agents_manage))]
+ToolsAdmin = Annotated[User, Depends(require_permission(Permission.tools_manage))]
+ModelsAdmin = Annotated[User, Depends(require_permission(Permission.models_manage))]
+KnowledgeAdmin = Annotated[User, Depends(require_permission(Permission.knowledge_manage))]
+RolesAdmin = Annotated[User, Depends(require_permission(Permission.roles_manage))]
+UsersAdmin = Annotated[User, Depends(require_permission(Permission.users_manage))]
+BillingAdmin = Annotated[User, Depends(require_permission(Permission.billing_manage))]
+AuditViewer = Annotated[User, Depends(require_permission(Permission.audit_view))]
+#: Список пользователей нужен обоим разделам: и «Пользователи», и «Балансы».
+UserDirectoryReader = Annotated[
+    User, Depends(require_any_of(Permission.users_manage, Permission.billing_manage))
+]
 
 
 # --- Доступ к ресурсам ------------------------------------------------------

@@ -64,6 +64,13 @@ class AuditAction:
     secret_updated = "admin.secret_updated"
     model_imported = "admin.model_imported"
 
+    role_created = "admin.role_created"
+    role_updated = "admin.role_updated"
+    role_deleted = "admin.role_deleted"
+    user_roles_changed = "admin.user_roles_changed"
+    user_active_changed = "admin.user_active_changed"
+    user_balance_credited = "admin.user_balance_credited"
+
     guardrail_triggered = "security.guardrail_triggered"
 
 

@@ -1,14 +1,16 @@
-"""DTO административной панели: агенты, инструменты, модели, знания."""
+"""DTO административной панели: агенты, инструменты, модели, знания, доступ."""
 
 from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.db.models.enums import AgentCategory
+from app.schemas.billing import PersonalBalanceEntryOut
 from app.schemas.common import APIModel
 
 # --- Модели -----------------------------------------------------------------
@@ -291,6 +293,121 @@ class DocumentOut(APIModel):
     chunk_count: int
     token_count: int
     created_at: datetime
+
+
+# --- Роли и права -----------------------------------------------------------
+
+
+class PermissionOut(BaseModel):
+    """Право доступа вместе с подписью для интерфейса.
+
+    Список приходит с сервера, а не дублируется во фронтенде: подписи и
+    набор прав должны совпадать с тем, что реально проверяется на API.
+    """
+
+    key: str
+    label: str
+    description: str
+
+
+class RoleIn(BaseModel):
+    """Новая роль. Идентификатор строится из названия — его не вводят."""
+
+    name: str = Field(min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=500)
+    permissions: list[str] = Field(default_factory=list, max_length=50)
+
+
+class RoleUpdateIn(BaseModel):
+    """Изменение роли. Ключ неизменяем: на него могут ссылаться настройки."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=500)
+    permissions: list[str] | None = Field(default=None, max_length=50)
+
+
+class RoleOut(APIModel):
+    id: uuid.UUID
+    key: str
+    name: str
+    description: str | None = None
+    permissions: list[str]
+    #: Системная роль: полный набор прав, изменение и удаление запрещены.
+    is_system: bool
+    #: Сколько пользователей держат роль — чтобы удаление не было вслепую.
+    user_count: int = 0
+    created_at: datetime
+
+
+class RoleRefOut(APIModel):
+    """Короткая ссылка на роль в карточке пользователя."""
+
+    id: uuid.UUID
+    key: str
+    name: str
+    is_system: bool
+
+
+# --- Пользователи -----------------------------------------------------------
+
+
+class AdminUserOut(APIModel):
+    """Пользователь в административном списке."""
+
+    id: uuid.UUID
+    email: str
+    full_name: str | None = None
+    is_active: bool
+    #: Держит системную роль — полный доступ к администрированию.
+    is_platform_admin: bool
+    roles: list[RoleRefOut] = Field(default_factory=list)
+    #: Остаток личного баланса в рублях.
+    balance_rub: float = 0.0
+    last_login_at: datetime | None = None
+    created_at: datetime
+
+
+class AdminUserPage(BaseModel):
+    items: list[AdminUserOut]
+    total: int
+    has_more: bool
+
+
+class UserRolesIn(BaseModel):
+    """Полный набор ролей пользователя — список заменяется целиком."""
+
+    role_ids: list[uuid.UUID] = Field(default_factory=list, max_length=20)
+
+
+class UserActiveIn(BaseModel):
+    is_active: bool
+
+
+class BalanceTopUpIn(BaseModel):
+    """Ручное пополнение личного баланса пользователя.
+
+    Сумма приходит `Decimal`: деньги нигде в системе не проходят через
+    двоичную дробь, и граница API — не исключение.
+    """
+
+    amount_rub: Decimal = Field(gt=0, le=1_000_000)
+    description: str | None = Field(default=None, max_length=300)
+
+
+class UserBalanceOut(BaseModel):
+    """Личный баланс пользователя и движения по нему.
+
+    Журнал описан тем же DTO, что и в личном кабинете пользователя
+    (`app/schemas/billing.py`): движение по балансу — одна сущность, и
+    двух её описаний в системе быть не должно.
+    """
+
+    user_id: uuid.UUID
+    email: str
+    amount_rub: float
+    entries: list[PersonalBalanceEntryOut]
 
 
 # --- Секреты и статистика ---------------------------------------------------

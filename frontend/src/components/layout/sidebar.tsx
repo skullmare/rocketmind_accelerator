@@ -5,7 +5,9 @@
  *
  * Информационная архитектура сознательно плоская: проекты (основная работа),
  * команда агентов, компания, биллинг. Админ-панель — отдельный раздел,
- * видимый только администратору платформы.
+ * видимый тому, кому выдана роль с правами администрирования; ссылка ведёт
+ * в первый доступный ему раздел, а не в общий обзор, который может быть
+ * закрыт.
  *
  * Переключатель компаний в шапке — не украшение: у каждой компании свой
  * баланс, свои проекты и свой контекст, поэтому смена компании меняет всё
@@ -38,6 +40,7 @@ import { CreateCompanyDialog } from "@/components/company/create-company-dialog"
 import { Button } from "@/components/ui/button";
 import { Logo } from "@/components/ui/logo";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
+import { allowedSections } from "@/lib/admin-sections";
 import { api } from "@/lib/api";
 import { useCurrentCompany, useSession } from "@/lib/store";
 import { cn, formatRelative } from "@/lib/utils";
@@ -59,6 +62,11 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const companies = useSession((state) => state.companies);
   const setCurrentCompany = useSession((state) => state.setCurrentCompany);
   const current = useCurrentCompany();
+
+  // Ссылка на админку ведёт в первый доступный раздел: «Обзор» открыт не
+  // всем, и вести туда роль без права на журнал аудита значило бы отправлять
+  // человека на заведомо закрытую страницу.
+  const adminEntry = allowedSections(user)[0]?.href ?? null;
 
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
@@ -181,9 +189,9 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
             ))
           : null}
 
-        {user?.is_platform_admin ? (
+        {adminEntry ? (
           <NavLink
-            href="/admin"
+            href={adminEntry}
             label="Админ-панель"
             icon={Settings2}
             active={pathname.startsWith("/admin")}
