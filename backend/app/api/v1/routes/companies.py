@@ -11,16 +11,14 @@ from app.api.deps import (
     CompanyAccessDep,
     CompanyServiceDep,
     CurrentUser,
-    QuotaDep,
     client_ip,
 )
-from app.core.errors import PermissionDenied
 from app.db.models import CompanyRole
 from app.schemas.auth import UserOut
 from app.schemas.common import OkResponse
-from app.schemas.files import PlanLimitsOut, UsageByAgentOut, UsageOut
 from app.schemas.workspace import (
     CompanyCreateIn,
+    CompanyDeletedOut,
     CompanyOut,
     CompanyUpdateIn,
     CompanyWithRoleOut,
@@ -69,7 +67,11 @@ async def list_companies(
 ) -> list[CompanyWithRoleOut]:
     """Компании текущего пользователя."""
     return [
-        CompanyWithRoleOut(company=CompanyOut.model_validate(company), role=role)
+        CompanyWithRoleOut(
+            company=CompanyOut.model_validate(company),
+            role=role,
+            is_owner=company.owner_id == user.id,
+        )
         for company, role in await companies.list_for_user(user)
     ]
 
@@ -101,6 +103,39 @@ async def update_company(
     return CompanyOut.model_validate(company)
 
 
+@router.delete("/{company_id}", response_model=CompanyDeletedOut)
+async def delete_company(
+    request: Request,
+    access: CompanyAccessDep,
+    companies: CompanyServiceDep,
+    audit: AuditDep,
+) -> CompanyDeletedOut:
+    """Удаляет компанию. Доступно только её владельцу.
+
+    Остаток баланса переходит на личный баланс владельца — оттуда его можно
+    перевести в другую компанию.
+    """
+    access.require(CompanyRole.owner)
+    company_id, company_name = access.company.id, access.company.name
+    transferred = await companies.delete(access.company, access.user)
+
+    await audit.record(
+        AuditAction.company_deleted,
+        actor_user_id=access.user.id,
+        target_type="company",
+        target_id=company_id,
+        ip_address=client_ip(request),
+        payload={"name": company_name, "transferred_rub": float(transferred)},
+    )
+    return CompanyDeletedOut(
+        transferred_rub=round(float(transferred), 2),
+        message=(
+            f"Компания «{company_name}» удалена, "
+            f"остаток {round(float(transferred), 2)} ₽ переведён на ваш личный баланс"
+        ),
+    )
+
+
 @router.get("/{company_id}/members", response_model=list[MemberOut])
 async def list_members(
     company_id: UUID, access: CompanyAccessDep, companies: CompanyServiceDep
@@ -124,20 +159,11 @@ async def invite_member(
     access: CompanyAccessDep,
     companies: CompanyServiceDep,
     audit: AuditDep,
-    quota: QuotaDep,
 ) -> MemberOut:
-    """Приглашает участника в компанию."""
+    """Приглашает участника в компанию. Количество участников не ограничено."""
     access.require(CompanyRole.admin)
     if payload.role == CompanyRole.owner:
         access.require(CompanyRole.owner)
-
-    snapshot = await quota.snapshot(company_id)
-    current = len(await companies.members(company_id))
-    if current >= snapshot.limits.max_members:
-        raise PermissionDenied(
-            "Достигнут лимит участников для вашего тарифа",
-            details={"limit": snapshot.limits.max_members},
-        )
 
     member, invited_user, _created = await companies.add_member(
         company_id, email=payload.email, role=payload.role, position=payload.position
@@ -193,9 +219,9 @@ async def remove_member(
     companies: CompanyServiceDep,
     audit: AuditDep,
 ) -> OkResponse:
-    """Удаляет участника из компании."""
+    """Удаляет участника из компании. Требуется роль admin или owner."""
     access.require(CompanyRole.admin)
-    await companies.remove_member(company_id, member_id)
+    await companies.remove_member(company_id, member_id, actor_role=access.role)
     await audit.record(
         AuditAction.member_removed,
         actor_user_id=access.user.id,
@@ -205,36 +231,3 @@ async def remove_member(
         ip_address=client_ip(request),
     )
     return OkResponse(message="Участник удалён")
-
-
-@router.get("/{company_id}/usage", response_model=UsageOut)
-async def get_usage(company_id: UUID, access: CompanyAccessDep, quota: QuotaDep) -> UsageOut:
-    """Текущее потребление и лимиты тарифа."""
-    snapshot = await quota.snapshot(company_id)
-    limits = snapshot.limits
-    return UsageOut(
-        plan=snapshot.plan,
-        limits=PlanLimitsOut(
-            max_projects=limits.max_projects,
-            max_members=limits.max_members,
-            max_runs_per_month=limits.max_runs_per_month,
-            max_cost_usd_per_month=limits.max_cost_usd_per_month,
-            max_cost_usd_per_run=limits.max_cost_usd_per_run,
-            max_storage_mb=limits.max_storage_mb,
-            max_parallel_runs=limits.max_parallel_runs,
-        ),
-        runs_this_month=snapshot.runs_this_month,
-        runs_left=snapshot.runs_left,
-        cost_this_month_usd=round(snapshot.cost_this_month_usd, 4),
-        budget_left_usd=round(snapshot.budget_left_usd, 4),
-        projects=snapshot.projects,
-        storage_mb=snapshot.storage_mb,
-    )
-
-
-@router.get("/{company_id}/usage/by-agent", response_model=list[UsageByAgentOut])
-async def usage_by_agent(
-    company_id: UUID, access: CompanyAccessDep, quota: QuotaDep
-) -> list[UsageByAgentOut]:
-    """Разбивка расходов по агентам за 30 дней."""
-    return [UsageByAgentOut(**row) for row in await quota.usage_breakdown(company_id)]

@@ -65,18 +65,18 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
 
     # --- LLM ----------------------------------------------------------------
-    openrouter_api_key: str = ""
-    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    routerai_api_key: str = ""
+    routerai_base_url: str = "https://routerai.ru/api/v1"
     # Дешёвая модель по умолчанию для всех агентов: стоимость запусков
     # предсказуема, а модель конкретного агента меняется в админ-панели.
     default_model: str = "openai/gpt-4.1-mini"
     # Модель служебных задач: заголовки чатов, свёртка истории диалога.
     utility_model: str = "openai/gpt-4.1-mini"
 
-    # Модель веб-поиска. `perplexity/sonar` доступна через OpenRouter, поэтому
+    # Модель веб-поиска. `perplexity/sonar` доступна через RouterAI, поэтому
     # отдельная интеграция с Perplexity не нужна.
     web_search_model: str = "perplexity/sonar"
-    # Модель эмбеддингов — тоже из каталога OpenRouter.
+    # Модель эмбеддингов — тоже из каталога RouterAI.
     embedding_model: str = "openai/text-embedding-3-small"
     # Размерность должна совпадать с типом колонки `document_chunks.embedding`
     # (см. EMBEDDING_DIM). Смена модели на другую размерность требует миграции
@@ -97,6 +97,14 @@ class Settings(BaseSettings):
     s3_presigned_ttl_seconds: int = 300
     max_upload_size_mb: int = 25
 
+    # --- Биллинг ------------------------------------------------------------
+    # Курса валют здесь нет: RouterAI публикует цены сразу в рублях, поэтому
+    # стоимость работы моделей и баланс компании выражены в одной валюте.
+    yookassa_shop_id: str = ""
+    yookassa_secret_key: str = ""
+    #: Куда ЮKassa возвращает пользователя после оплаты.
+    yookassa_return_url: str = "http://localhost:3000/billing"
+
     # --- Почта --------------------------------------------------------------
     email_backend: str = "console"
     smtp_host: str = ""
@@ -111,7 +119,9 @@ class Settings(BaseSettings):
     run_max_parallel: int = 4
     run_max_tool_iterations: int = 6
     run_max_depth: int = 3
-    run_max_cost_usd: float = 5.0
+    # Потолок стоимости одного запуска. Цены RouterAI рублёвые, поэтому
+    # предохранитель тоже задаётся в рублях.
+    run_max_cost_rub: float = 500.0
     run_timeout_seconds: int = 1800
     agent_timeout_seconds: int = 300
     llm_request_timeout_seconds: int = 120

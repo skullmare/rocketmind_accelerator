@@ -1,36 +1,86 @@
 "use client";
 
-/** Дашборд: проекты компании и текущее потребление. */
+/**
+ * Проекты компании.
+ *
+ * Экран занят только проектами: деньги живут в «Биллинге», и дублировать их
+ * здесь значит показывать одно и то же дважды.
+ *
+ * Проект можно убрать двумя способами, и это разные вещи: архив прячет его
+ * из работы, сохраняя переписку, а удаление уничтожает её насовсем. Поэтому
+ * архив доступен любому участнику, а удаление требует подтверждения.
+ *
+ * Архив — отдельный список, а не подмешивание к активным проектам: это
+ * разные режимы работы. Кнопка переключает список и всегда называет то,
+ * что покажет, а не то, что показано сейчас.
+ */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { LayoutGrid, MessageSquare, Plus, Wallet } from "lucide-react";
+import { Archive, ArchiveRestore, LayoutGrid, MessageSquare, Plus, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import { useCurrentCompany } from "@/lib/store";
-import { formatCost, formatRelative } from "@/lib/utils";
+import type { Project, ProjectStatus } from "@/lib/types";
+import { formatRelative } from "@/lib/utils";
 
 export default function DashboardPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const current = useCurrentCompany();
   const companyId = current?.company.id;
+  const canWrite = current?.role !== "viewer";
+
+  const [status, setStatus] = useState<ProjectStatus>("active");
+  const showingArchive = status === "archived";
 
   const projects = useQuery({
-    queryKey: ["projects", companyId],
-    queryFn: () => api.projects.list(companyId!),
+    queryKey: ["projects", companyId, status],
+    queryFn: () => api.projects.list(companyId!, status),
     enabled: Boolean(companyId),
   });
 
-  const usage = useQuery({
-    queryKey: ["usage", companyId],
-    queryFn: () => api.companies.usage(companyId!),
+  const refreshProjects = () => void queryClient.invalidateQueries({ queryKey: ["projects"] });
+
+  const archive = useMutation({
+    mutationFn: (projectId: string) => api.projects.archive(projectId),
+    onSuccess: () => {
+      toast.success("Проект отправлен в архив");
+      refreshProjects();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
+  const restore = useMutation({
+    mutationFn: (projectId: string) => api.projects.restore(projectId),
+    onSuccess: () => {
+      toast.success("Проект возвращён в работу");
+      refreshProjects();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
+  const remove = useMutation({
+    mutationFn: (projectId: string) => api.projects.remove(projectId),
+    onSuccess: () => {
+      toast.success("Проект удалён");
+      refreshProjects();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
+  const balance = useQuery({
+    queryKey: ["balance", companyId],
+    queryFn: () => api.billing.balance(companyId!),
     enabled: Boolean(companyId),
   });
 
@@ -44,45 +94,50 @@ export default function DashboardPage() {
   });
 
   return (
-    <div className="mx-auto max-w-5xl px-6 py-8">
-      <div className="mb-8 flex items-end justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold text-ink-900 dark:text-white">
-            {current?.company.name}
-          </h1>
-          <p className="mt-1 text-sm text-ink-500">
+    <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8">
+      <div className="mb-6 flex flex-col gap-4 sm:mb-8 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0">
+          <h1 className="h3 text-foreground">{current?.company.name}</h1>
+          <p className="mt-2 text-14 text-muted-foreground">
             Каждый проект — отдельный рабочий диалог с Alex и его командой.
           </p>
         </div>
-        <Button onClick={() => createProject.mutate()} disabled={createProject.isPending}>
-          <Plus className="h-4 w-4" />
-          Новый проект
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            onClick={() => setStatus(showingArchive ? "active" : "archived")}
+          >
+            {showingArchive ? (
+              <ArchiveRestore className="h-4 w-4" />
+            ) : (
+              <Archive className="h-4 w-4" />
+            )}
+            {showingArchive ? "Активные проекты" : "Архивные проекты"}
+          </Button>
+          <Button onClick={() => createProject.mutate()} disabled={createProject.isPending}>
+            <Plus className="h-4 w-4" />
+            Новый проект
+          </Button>
+        </div>
       </div>
 
-      {/* Потребление */}
-      {usage.data ? (
-        <div className="mb-8 grid gap-4 sm:grid-cols-3">
-          <StatCard
-            label="Тариф"
-            value={usage.data.plan.toUpperCase()}
-            hint={`${usage.data.projects} из ${usage.data.limits.max_projects} проектов`}
-          />
-          <StatCard
-            label="Запусков в этом месяце"
-            value={String(usage.data.runs_this_month)}
-            hint={`осталось ${usage.data.runs_left}`}
-          />
-          <StatCard
-            label="Расход на AI"
-            value={formatCost(usage.data.cost_this_month_usd)}
-            hint={`бюджет ${formatCost(usage.data.limits.max_cost_usd_per_month)}`}
-            icon={<Wallet className="h-4 w-4 text-ink-400" />}
-          />
-        </div>
+      {/* Единственное исключение про деньги: исчерпанный баланс останавливает
+          работу, и узнать об этом на экране проектов важнее, чем соблюсти
+          чистоту разделов. */}
+      {balance.data && balance.data.amount_rub <= 0 ? (
+        <Card className="mb-6 sm:mb-8">
+          <CardContent className="flex flex-wrap items-center justify-between gap-3 py-4">
+            <p className="text-14 text-foreground">
+              Баланс исчерпан: Alex не сможет взять новую задачу, пока вы не пополните счёт.
+            </p>
+            <Link href="/billing">
+              <Button size="sm">Пополнить баланс</Button>
+            </Link>
+          </CardContent>
+        </Card>
       ) : null}
 
-      {/* Проекты */}
+      {/* Проекты: активные или архивные — по выбранному режиму */}
       {projects.isLoading ? (
         <div className="grid gap-4 sm:grid-cols-2">
           <Skeleton className="h-28" />
@@ -91,25 +146,33 @@ export default function DashboardPage() {
       ) : projects.data && projects.data.length > 0 ? (
         <div className="grid gap-4 sm:grid-cols-2">
           {projects.data.map(({ project, message_count, last_activity }) => (
-            <Link key={project.id} href={`/projects/${project.id}`}>
-              <Card className="h-full transition-colors hover:border-brand">
-                <CardContent>
-                  <h3 className="font-medium text-ink-900 dark:text-white">{project.name}</h3>
-                  {project.description ? (
-                    <p className="mt-1 line-clamp-2 text-sm text-ink-500">{project.description}</p>
-                  ) : null}
-                  <div className="mt-4 flex items-center gap-4 text-xs text-ink-400">
-                    <span className="flex items-center gap-1.5">
-                      <MessageSquare className="h-3.5 w-3.5" />
-                      {message_count} сообщений
-                    </span>
-                    <span>{formatRelative(last_activity)}</span>
-                  </div>
-                </CardContent>
-              </Card>
-            </Link>
+            <ProjectCard
+              key={project.id}
+              project={project}
+              messageCount={message_count}
+              lastActivity={last_activity}
+              canManage={canWrite}
+              pending={archive.isPending || restore.isPending || remove.isPending}
+              onArchive={() => archive.mutate(project.id)}
+              onRestore={() => restore.mutate(project.id)}
+              onRemove={() => remove.mutate(project.id)}
+            />
           ))}
         </div>
+      ) : showingArchive ? (
+        <Card>
+          <EmptyState
+            icon={Archive}
+            title="В архиве пусто"
+            description="Сюда попадают проекты, убранные из работы. Переписка в них сохраняется, и любой можно вернуть."
+            action={
+              <Button variant="outline" onClick={() => setStatus("active")}>
+                <ArchiveRestore className="h-4 w-4" />
+                Активные проекты
+              </Button>
+            }
+          />
+        </Card>
       ) : (
         <Card>
           <EmptyState
@@ -129,26 +192,106 @@ export default function DashboardPage() {
   );
 }
 
-function StatCard({
-  label,
-  value,
-  hint,
-  icon,
+/**
+ * Карточка проекта.
+ *
+ * Кнопки управления лежат рядом с заголовком, а не внутри ссылки: иначе
+ * попытка заархивировать проект открывала бы его.
+ */
+function ProjectCard({
+  project,
+  messageCount,
+  lastActivity,
+  canManage,
+  pending,
+  onArchive,
+  onRestore,
+  onRemove,
 }: {
-  label: string;
-  value: string;
-  hint: string;
-  icon?: React.ReactNode;
+  project: Project;
+  messageCount: number;
+  lastActivity: string;
+  canManage: boolean;
+  pending: boolean;
+  onArchive: () => void;
+  onRestore: () => void;
+  onRemove: () => void;
 }) {
+  const archived = project.status === "archived";
+  const [confirmOpen, setConfirmOpen] = useState(false);
+
   return (
-    <Card>
-      <CardContent className="py-4">
-        <div className="flex items-center justify-between">
-          <span className="text-xs uppercase tracking-wide text-ink-400">{label}</span>
-          {icon}
+    <Card className="h-full">
+      <CardContent>
+        <div className="flex items-start justify-between gap-2">
+          <Link href={`/projects/${project.id}`} className="min-w-0 flex-1">
+            <h3 className="h5 truncate text-foreground hover:underline">{project.name}</h3>
+          </Link>
+          {archived ? (
+            <Badge variant="neutral" size="sm">
+              в архиве
+            </Badge>
+          ) : null}
         </div>
-        <p className="mt-1.5 text-2xl font-semibold text-ink-900 dark:text-white">{value}</p>
-        <p className="mt-0.5 text-xs text-ink-500">{hint}</p>
+
+        {project.description ? (
+          <p className="mt-2 line-clamp-2 text-14 text-muted-foreground">
+            {project.description}
+          </p>
+        ) : null}
+
+        <div className="mt-4 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-4 text-12 text-muted-foreground">
+            <span className="flex items-center gap-1.5">
+              <MessageSquare className="h-3.5 w-3.5" />
+              {messageCount} сообщений
+            </span>
+            <span>{formatRelative(lastActivity)}</span>
+          </div>
+
+          {canManage ? (
+            <div className="flex shrink-0 items-center gap-1">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                disabled={pending}
+                onClick={archived ? onRestore : onArchive}
+                aria-label={archived ? "Вернуть проект в работу" : "Архивировать проект"}
+                title={archived ? "Вернуть в работу" : "В архив"}
+              >
+                {archived ? (
+                  <ArchiveRestore className="h-3.5 w-3.5" />
+                ) : (
+                  <Archive className="h-3.5 w-3.5" />
+                )}
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                disabled={pending}
+                onClick={() => setConfirmOpen(true)}
+                aria-label="Удалить проект"
+                title="Удалить"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </Button>
+
+              <ConfirmDialog
+                open={confirmOpen}
+                onOpenChange={setConfirmOpen}
+                title={`Удалить проект «${project.name}»?`}
+                description="Вместе с проектом исчезнет вся переписка с Alex и результаты работы агентов. Действие необратимо. Загруженные файлы останутся файлами компании."
+                confirmLabel="Удалить проект"
+                destructive
+                pending={pending}
+                onConfirm={() => {
+                  setConfirmOpen(false);
+                  onRemove();
+                }}
+              />
+            </div>
+          ) : null}
+        </div>
       </CardContent>
     </Card>
   );

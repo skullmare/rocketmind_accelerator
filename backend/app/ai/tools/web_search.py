@@ -1,14 +1,14 @@
-"""Инструмент WebSearch на модели `perplexity/sonar` через OpenRouter.
+"""Инструмент WebSearch на модели `perplexity/sonar` через RouterAI.
 
 Sonar выбран вместо связки «поисковая выдача + скрапинг страниц»: он
 возвращает готовую сводку со ссылками на источники, что снимает необходимость
 самостоятельно ходить по произвольным URL — а это самый опасный путь
 (SSRF, вредоносные страницы, неконтролируемый объём контента).
 
-Обращение идёт через OpenRouter тем же ключом, что и остальные модели:
-отдельная интеграция с Perplexity не нужна. OpenRouter приводит источники
-всех поисковых моделей к единому формату `annotations[].url_citation`,
-поэтому разбор ответа не зависит от того, какая модель обслужила запрос.
+Обращение идёт через RouterAI тем же ключом, что и остальные модели:
+отдельная интеграция с Perplexity не нужна. Источники всех поисковых
+моделей приходят в едином формате `annotations[].url_citation`, поэтому
+разбор ответа не зависит от того, какая модель обслужила запрос.
 
 Меры безопасности:
   * запрос очищается от попыток инъекции перед отправкой;
@@ -32,6 +32,10 @@ log = get_logger(__name__)
 
 MAX_QUERY_CHARS = 500
 MAX_ANSWER_CHARS = 12_000
+
+#: Цена одного поиска в рублях по прайсу RouterAI на `perplexity/sonar`.
+#: Используется, когда инструменту не задана своя стоимость вызова.
+DEFAULT_SEARCH_COST_RUB = 0.54
 MAX_SOURCES = 10
 
 SEARCH_SYSTEM_PROMPT = (
@@ -86,7 +90,7 @@ class WebSearchTool(BaseTool):
             return ToolResult.failure("Инструмент поиска не сконфигурирован")
 
         client = build_api_client(
-            self.config.get("base_url", "https://openrouter.ai/api/v1"),
+            self.config.get("base_url", "https://routerai.ru/api/v1"),
             timeout=float(self.config.get("timeout_seconds", 45)),
             headers={
                 "Authorization": f"Bearer {api_key}",
@@ -117,11 +121,9 @@ class WebSearchTool(BaseTool):
                 {"role": "user", "content": query},
             ],
             "max_tokens": int(self.config.get("max_tokens", 1500)),
-            # Фактическая стоимость поиска учитывается в бюджете хода.
-            "usage": {"include": True},
         }
         if recency != "any":
-            # Параметр передаётся модели Perplexity как есть через OpenRouter.
+            # Параметр передаётся модели Perplexity как есть через RouterAI.
             payload["search_recency_filter"] = recency
         return payload
 
@@ -133,6 +135,8 @@ class WebSearchTool(BaseTool):
         sources = extract_sources(message, data)
         sources_block = "\n".join(f"- {item['title']}: {item['url']}" for item in sources)
 
+        # Стоимость поиска RouterAI в ответе не возвращает — тогда в бюджет
+        # хода идёт цена вызова из конфигурации инструмента.
         cost = (data.get("usage") or {}).get("cost")
         return ToolResult(
             content=wrap_untrusted(
@@ -141,16 +145,16 @@ class WebSearchTool(BaseTool):
             ),
             summary=f"Найдено источников: {len(sources)}",
             sources=sources,
-            cost_usd=float(cost)
+            cost_rub=float(cost)
             if isinstance(cost, int | float)
-            else float(self.config.get("cost_per_call_usd", 0.005)),
+            else float(self.config.get("cost_per_call_rub", DEFAULT_SEARCH_COST_RUB)),
         )
 
 
 def extract_sources(message: dict[str, Any], data: dict[str, Any]) -> list[dict[str, str]]:
     """Достаёт ссылки на источники из ответа.
 
-    OpenRouter приводит источники всех поисковых моделей к единому виду
+    RouterAI приводит источники всех поисковых моделей к единому виду
     `annotations[].url_citation`. Разбираются также прежние форматы
     (`citations`, `search_results`) — на случай, если конкретный провайдер
     вернёт ответ по-своему.

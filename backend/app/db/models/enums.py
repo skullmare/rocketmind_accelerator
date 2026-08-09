@@ -76,23 +76,57 @@ class FileScanStatus(StrEnum):
     rejected = "rejected"
 
 
+class FilePurpose(StrEnum):
+    """Зачем файл загружен.
+
+    Назначение задаётся в момент загрузки и потом не меняется: одно и то же
+    хранилище держит и документы баз знаний, и вложения переписки, и аватарки
+    агентов, а это принципиально разные вещи. Без такой пометки аватарка агента
+    оказывалась в списке файлов, предлагаемых базе знаний.
+    """
+
+    #: Документ базы знаний. Только такие файлы подключаются к базам повторно.
+    knowledge_document = "knowledge_document"
+    #: Файл, приложенный к сообщению в проекте.
+    chat_attachment = "chat_attachment"
+    #: Аватарка агента (анфас или «думающая»).
+    agent_avatar = "agent_avatar"
+    #: Результат работы агентов: PDF или Markdown, созданный системой.
+    generated = "generated"
+
+
 class UsageKind(StrEnum):
     llm = "llm"
     embedding = "embedding"
     tool = "tool"
 
 
-class PlanTier(StrEnum):
-    free = "free"
-    pro = "pro"
-    business = "business"
-    enterprise = "enterprise"
+class BalanceEntryKind(StrEnum):
+    """Тип движения по балансу — компании или личному балансу пользователя."""
+
+    topup = "topup"
+    charge = "charge"
+    refund = "refund"
+    adjustment = "adjustment"
+    #: Приветственное начисление новой компании. Больше не выдаётся; значение
+    #: остаётся ради уже записанных движений — журнал баланса неизменяем.
+    welcome = "welcome"
+    #: Перевод между личным балансом и балансом компании.
+    transfer_in = "transfer_in"
+    transfer_out = "transfer_out"
 
 
-class SubscriptionStatus(StrEnum):
-    active = "active"
-    past_due = "past_due"
-    cancelled = "cancelled"
+class PaymentStatus(StrEnum):
+    """Состояние платежа в ЮKassa.
+
+    Названия повторяют статусы провайдера: любое переименование пришлось бы
+    отображать туда-обратно, а это лишний источник расхождений.
+    """
+
+    pending = "pending"
+    waiting_for_capture = "waiting_for_capture"
+    succeeded = "succeeded"
+    canceled = "canceled"
 
 
 class AgentCategory(StrEnum):

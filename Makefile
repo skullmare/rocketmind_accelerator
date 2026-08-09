@@ -9,7 +9,7 @@ PROD := docker compose --env-file .env.production -f docker-compose.yml -f docke
 
 .PHONY: help setup setup-prod up down restart logs ps migrate migration seed shell psql \
         redis s3 test lint format typecheck check frontend-install frontend-lint \
-        frontend-build prod-check prod-up prod-down backup clean
+        frontend-build prod-check prod-cert prod-up prod-down prod-logs backup clean
 
 help: ## Показать список команд
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -17,7 +17,7 @@ help: ## Показать список команд
 
 setup: ## Настроить окружение разработки (.env)
 	@test -f .env || (cp .env.development.example .env && \
-		echo "Создан .env — заполните OPENROUTER_API_KEY")
+		echo "Создан .env — заполните ROUTERAI_API_KEY")
 
 setup-prod: ## Настроить окружение production (.env.production)
 	@test -f .env.production || (cp .env.production.example .env.production && \
@@ -89,7 +89,8 @@ prod-check: ## Проверить конфигурацию production перед
 	@test -f .env.production || \
 		(echo "Нет .env.production — выполните make setup-prod"; exit 1)
 	@# Ищем заглушки только в значениях переменных, не в комментариях.
-	@! grep -nE '^[A-Z_]+=.*CHANGE_ME' .env.production || \
+	@# Цифра в имени обязательна: без неё из проверки выпадают S3_*.
+	@! grep -nE '^[A-Z0-9_]+=.*CHANGE_ME' .env.production || \
 		(echo ""; echo "Замените значения выше перед запуском."; exit 1)
 	@! grep -qE '^CORS_ORIGINS=.*\*' .env.production || \
 		(echo "CORS_ORIGINS не должен содержать * в production"; exit 1)
@@ -99,8 +100,14 @@ prod-check: ## Проверить конфигурацию production перед
 		(echo "COOKIE_SECURE должен быть true в production"; exit 1)
 	@echo "Конфигурация production заполнена"
 
+prod-cert: ## Выпустить TLS-сертификат: make prod-cert EMAIL=admin@example.com
+	@EMAIL="$(EMAIL)" DOMAIN="$(DOMAIN)" infra/scripts/init-letsencrypt.sh $(ARGS)
+
 prod-up: prod-check ## Запустить production-конфигурацию
 	$(PROD) up -d --build
+
+prod-logs: ## Логи production-конфигурации
+	$(PROD) logs -f --tail=100
 
 prod-down: ## Остановить production-конфигурацию
 	$(PROD) down

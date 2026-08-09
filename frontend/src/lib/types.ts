@@ -7,6 +7,24 @@
 
 export type CompanyRole = "owner" | "admin" | "member" | "viewer";
 
+/**
+ * Право доступа к разделу администрирования.
+ *
+ * Список закрытый и повторяет `app/core/permissions.py`: за каждым правом
+ * стоят конкретные маршруты API. Подписи приходят с сервера
+ * (`api.admin.permissions`), здесь только значения — по ним фронтенд решает,
+ * какие разделы показывать.
+ */
+export type Permission =
+  | "agents.manage"
+  | "tools.manage"
+  | "models.manage"
+  | "knowledge.manage"
+  | "roles.manage"
+  | "users.manage"
+  | "billing.manage"
+  | "audit.view";
+
 export interface User {
   id: string;
   email: string;
@@ -14,7 +32,10 @@ export interface User {
   about: string | null;
   avatar_url: string | null;
   locale: string;
+  /** Держит системную роль — полный доступ к администрированию. */
   is_platform_admin: boolean;
+  /** Права, выданные ролями. Пустой список = админ-панель недоступна. */
+  permissions: Permission[];
   onboarding_completed: boolean;
   created_at: string;
 }
@@ -34,6 +55,8 @@ export interface Company {
 export interface CompanyWithRole {
   company: Company;
   role: CompanyRole;
+  /** Владелец компании — только он может её удалить. */
+  is_owner: boolean;
 }
 
 export interface Member {
@@ -43,15 +66,30 @@ export interface Member {
   user: User;
 }
 
+/** Проект либо в работе, либо в архиве — третьего состояния нет. */
+export type ProjectStatus = "active" | "archived";
+
 export interface Project {
   id: string;
   company_id: string;
   name: string;
   description: string | null;
   goal: string | null;
-  status: "active" | "archived";
+  status: ProjectStatus;
   created_at: string;
   updated_at: string;
+}
+
+/**
+ * Только что созданный проект и судьба его первого сообщения.
+ *
+ * Проект создаётся даже при пустом балансе: иначе новый пользователь не мог
+ * бы завершить онбординг. Ход при этом не стартует, и `first_message_error`
+ * объясняет почему.
+ */
+export interface ProjectCreated extends Project {
+  run_id: string | null;
+  first_message_error: string | null;
 }
 
 export interface ProjectSummary {
@@ -90,7 +128,7 @@ export interface Message {
   timeline: TimelineNode[];
   meta: {
     agents_used?: string[];
-    cost_usd?: number;
+    cost_rub?: number;
     iterations?: number;
   };
   run_id: string | null;
@@ -113,7 +151,7 @@ export interface Run {
   title: string;
   status: RunStatus;
   plan: { items?: PlanItem[] };
-  cost_usd: number;
+  cost_rub: number;
   error_message: string | null;
   started_at: string | null;
   finished_at: string | null;
@@ -134,7 +172,7 @@ export interface RunStep {
   status: "pending" | "running" | "completed" | "failed" | "skipped";
   summary: string | null;
   wave: number;
-  cost_usd: number;
+  cost_rub: number;
   started_at: string | null;
   finished_at: string | null;
 }
@@ -162,23 +200,122 @@ export interface StoredFile {
   created_at: string;
 }
 
-export interface Usage {
-  plan: string;
-  limits: {
-    max_projects: number;
-    max_members: number;
-    max_runs_per_month: number;
-    max_cost_usd_per_month: number;
-    max_cost_usd_per_run: number;
-    max_storage_mb: number;
-    max_parallel_runs: number;
-  };
-  runs_this_month: number;
-  runs_left: number;
-  cost_this_month_usd: number;
-  budget_left_usd: number;
-  projects: number;
-  storage_mb: number;
+// --- Биллинг ----------------------------------------------------------------
+//
+// Тарифов нет: у компании есть рублёвый баланс, с которого списывается
+// стоимость каждого вызова модели.
+
+export interface Balance {
+  amount_rub: number;
+  total_topped_up_rub: number;
+  total_spent_rub: number;
+}
+
+/** Один вызов: какой агент работал, сколько токенов и по какой цене. */
+export interface UsageRecord {
+  id: string;
+  kind: "llm" | "embedding" | "tool";
+  resource_key: string;
+  agent_key: string | null;
+  /** Название агента для интерфейса — вместо системного ключа. */
+  agent_name: string | null;
+  run_id: string | null;
+  project_id: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  input_price_per_1m: number;
+  output_price_per_1m: number;
+  cost_rub: number;
+  created_at: string;
+}
+
+export interface UsagePage {
+  items: UsageRecord[];
+  total: number;
+  has_more: boolean;
+}
+
+export interface UsageSummary {
+  days: number;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_rub: number;
+  runs: number;
+  messages: number;
+}
+
+export interface UsageBreakdown {
+  key: string;
+  /** Человекочитаемое имя: название агента или идентификатор модели. */
+  label: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_rub: number;
+}
+
+export type BalanceEntryKind =
+  | "topup"
+  | "charge"
+  | "refund"
+  | "adjustment"
+  | "welcome"
+  | "transfer_in"
+  | "transfer_out";
+
+export interface BalanceEntry {
+  id: string;
+  kind: BalanceEntryKind;
+  amount_rub: number;
+  balance_after_rub: number;
+  description: string;
+  run_id: string | null;
+  payment_id: string | null;
+  created_at: string;
+}
+
+/**
+ * Личный баланс пользователя.
+ *
+ * На него попадают остатки удалённых компаний; работу агентов он не
+ * оплачивает — деньги переводятся на баланс конкретной компании.
+ */
+export interface PersonalBalanceEntry {
+  id: string;
+  kind: BalanceEntryKind;
+  amount_rub: number;
+  balance_after_rub: number;
+  description: string;
+  created_at: string;
+}
+
+export interface PersonalBalance {
+  amount_rub: number;
+  entries: PersonalBalanceEntry[];
+}
+
+export interface TransferResult {
+  amount_rub: number;
+  personal_balance_rub: number;
+  company_balance_rub: number;
+}
+
+export interface CompanyDeleted {
+  transferred_rub: number;
+  message: string;
+}
+
+export type PaymentStatus = "pending" | "waiting_for_capture" | "succeeded" | "canceled";
+
+export interface Payment {
+  id: string;
+  amount_rub: number;
+  status: PaymentStatus;
+  description: string;
+  confirmation_url: string | null;
+  credited_at: string | null;
+  created_at: string;
 }
 
 // --- События процесса работы агентов ---------------------------------------
@@ -306,6 +443,11 @@ export interface AdminAgent {
   category: string;
   system_prompt: string;
   capabilities: string[];
+  /** Аватарка анфас; путь к маршруту API или внешний адрес. */
+  avatar_url: string | null;
+  /** Аватарка для состояния работы агента. */
+  avatar_thinking_url: string | null;
+  accent_color: string | null;
   model_id: string | null;
   temperature: number;
   max_output_tokens: number;
@@ -318,7 +460,7 @@ export interface AdminAgent {
   knowledge_base_ids: string[];
 }
 
-/** Модель в админ-панели. */
+/** Подключённая модель в админ-панели. */
 export interface AdminModel {
   id: string;
   provider: string;
@@ -334,6 +476,23 @@ export interface AdminModel {
   is_default: boolean;
 }
 
+/**
+ * Модель каталога RouterAI. Форма добавления моделей убрана: список и цены
+ * приходят от провайдера, администратор только подключает нужные.
+ */
+export interface CatalogModel {
+  model_key: string;
+  display_name: string;
+  description: string;
+  input_price_per_1m: number;
+  output_price_per_1m: number;
+  context_window: number;
+  max_output_tokens: number;
+  supports_tools: boolean;
+  supports_json_mode: boolean;
+  is_connected: boolean;
+}
+
 /** Инструмент в админ-панели. */
 export interface AdminTool {
   id: string;
@@ -344,7 +503,7 @@ export interface AdminTool {
   is_active: boolean;
   timeout_seconds: number;
   max_calls_per_run: number;
-  cost_per_call_usd: number;
+  cost_per_call_rub: number;
 }
 
 /** База знаний в админ-панели. */
@@ -356,6 +515,87 @@ export interface AdminKnowledgeBase {
   description: string | null;
   is_active: boolean;
   document_count: number;
+}
+
+/** Документ базы знаний. */
+export interface AdminDocument {
+  id: string;
+  knowledge_base_id: string;
+  title: string;
+  source_type: string;
+  status: "pending" | "processing" | "indexed" | "failed";
+  error_message: string | null;
+  chunk_count: number;
+  token_count: number;
+  created_at: string;
+}
+
+/** Ранее загруженный файл, доступный для переиспользования. */
+export interface ReusableFile {
+  id: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  created_at: string;
+  is_attached: boolean;
+}
+
+// --- Доступ к администрированию ---------------------------------------------
+
+/** Право вместе с подписью для формы роли. Список приходит с сервера. */
+export interface PermissionInfo {
+  key: Permission;
+  label: string;
+  description: string;
+}
+
+/** Роль администрирования — именованный набор прав. */
+export interface AdminRole {
+  id: string;
+  key: string;
+  name: string;
+  description: string | null;
+  permissions: Permission[];
+  /** Системная роль: полный доступ, изменять и удалять нельзя. */
+  is_system: boolean;
+  user_count: number;
+  created_at: string;
+}
+
+/** Короткая ссылка на роль в карточке пользователя. */
+export interface AdminRoleRef {
+  id: string;
+  key: string;
+  name: string;
+  is_system: boolean;
+}
+
+/** Пользователь в административном списке. */
+export interface AdminUser {
+  id: string;
+  email: string;
+  full_name: string | null;
+  is_active: boolean;
+  is_platform_admin: boolean;
+  roles: AdminRoleRef[];
+  /** Остаток личного баланса в рублях. */
+  balance_rub: number;
+  last_login_at: string | null;
+  created_at: string;
+}
+
+export interface AdminUserPage {
+  items: AdminUser[];
+  total: number;
+  has_more: boolean;
+}
+
+/** Личный баланс пользователя и движения по нему — для админ-панели. */
+export interface AdminUserBalance {
+  user_id: string;
+  email: string;
+  amount_rub: number;
+  entries: PersonalBalanceEntry[];
 }
 
 /** Запись журнала аудита. */

@@ -15,7 +15,11 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Input, Label, Textarea } from "@/components/ui/input";
+import { Logo } from "@/components/ui/logo";
+import { Select } from "@/components/ui/select";
 import { api, ApiError } from "@/lib/api";
+import { INDUSTRY_OPTIONS, STAGE_OPTIONS } from "@/lib/company-options";
+import { saveDraft } from "@/lib/draft";
 import { useSession } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
@@ -24,27 +28,6 @@ const STEPS = [
   { key: "profile", title: "О вас", icon: UserRound },
   { key: "project", title: "Первый проект", icon: Rocket },
 ] as const;
-
-const INDUSTRIES = [
-  "Технологии / SaaS",
-  "Розничная торговля",
-  "Услуги B2B",
-  "Производство",
-  "Образование",
-  "Медицина",
-  "Финансы",
-  "Общественное питание",
-  "Строительство",
-  "Другое",
-];
-
-const STAGES = [
-  "Только идея",
-  "Прототип / MVP",
-  "Первые продажи",
-  "Стабильная выручка",
-  "Масштабирование",
-];
 
 export default function OnboardingPage() {
   const router = useRouter();
@@ -121,6 +104,14 @@ export default function OnboardingPage() {
       });
       await api.auth.completeOnboarding();
       setCompanies(await api.companies.list());
+
+      // Проект создан, но задача не запущена: у новой компании нулевой
+      // баланс. Онбординг на этом не останавливается — человек попадает
+      // в рабочий чат, а набранный текст переезжает в поле ввода.
+      if (created.first_message_error) {
+        saveDraft(created.id, project.first_message.trim());
+        toast.warning(created.first_message_error);
+      }
       router.replace(`/projects/${created.id}`);
     } catch (error) {
       toast.error(error instanceof ApiError ? error.message : "Не удалось создать проект");
@@ -129,13 +120,13 @@ export default function OnboardingPage() {
   };
 
   return (
-    <div className="min-h-screen bg-ink-50 py-10 dark:bg-ink-950">
-      <div className="mx-auto w-full max-w-2xl px-6">
+    <div className="min-h-[100dvh] bg-background py-8 sm:py-10">
+      <div className="mx-auto w-full max-w-2xl px-4 sm:px-6">
         <div className="mb-8 flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand font-bold text-ink-900">
-            R
-          </div>
-          <span className="text-lg font-semibold">R-Accelerator</span>
+          <Logo className="h-5 w-auto shrink-0 text-foreground" />
+          <span className="font-heading text-18 font-bold uppercase tracking-[-0.01em]">
+            R-Accelerator
+          </span>
         </div>
 
         {/* Индикатор шагов */}
@@ -144,18 +135,18 @@ export default function OnboardingPage() {
             <li key={step.key} className="flex flex-1 items-center gap-3">
               <div
                 className={cn(
-                  "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors",
+                  "flex h-10 w-10 shrink-0 items-center justify-center rounded-sm transition-colors duration-fast ease-standard",
                   index <= stepIndex
-                    ? "bg-brand text-ink-900"
-                    : "bg-ink-200 text-ink-500 dark:bg-ink-800",
+                    ? "bg-primary text-primary-foreground"
+                    : "border border-border bg-rm-gray-1 text-muted-foreground",
                 )}
               >
                 <step.icon className="h-4 w-4" />
               </div>
               <span
                 className={cn(
-                  "hidden text-sm font-medium sm:block",
-                  index <= stepIndex ? "text-ink-900 dark:text-white" : "text-ink-400",
+                  "hidden font-mono text-14 uppercase tracking-[0.04em] sm:block",
+                  index <= stepIndex ? "text-foreground" : "text-muted-foreground",
                 )}
               >
                 {step.title}
@@ -164,7 +155,7 @@ export default function OnboardingPage() {
                 <span
                   className={cn(
                     "h-px flex-1",
-                    index < stepIndex ? "bg-brand" : "bg-ink-200 dark:bg-ink-800",
+                    index < stepIndex ? "bg-primary" : "bg-border",
                   )}
                 />
               ) : null}
@@ -172,11 +163,11 @@ export default function OnboardingPage() {
           ))}
         </ol>
 
-        <div className="rounded-2xl border border-ink-200 bg-white p-7 dark:border-ink-800 dark:bg-ink-900">
+        <div className="rounded-lg border border-border bg-card p-5 sm:p-8">
           {stepIndex === 0 ? (
             <section>
-              <h1 className="text-xl font-semibold">Расскажите о компании</h1>
-              <p className="mb-6 mt-1.5 text-sm text-ink-500">
+              <h1 className="h4">Расскажите о компании</h1>
+              <p className="mb-6 mt-2 text-14 text-muted-foreground">
                 Эти данные Alex использует как контекст: без них советы будут общими.
               </p>
 
@@ -195,38 +186,26 @@ export default function OnboardingPage() {
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div>
                     <Label htmlFor="industry">Отрасль</Label>
-                    <select
+                    <Select
                       id="industry"
                       value={company.industry}
-                      onChange={(event) =>
-                        setCompany({ ...company, industry: event.target.value })
-                      }
-                      className="h-10 w-full rounded-lg border border-ink-200 bg-white px-3 text-sm dark:border-ink-700 dark:bg-ink-900"
-                    >
-                      <option value="">Не указана</option>
-                      {INDUSTRIES.map((item) => (
-                        <option key={item} value={item}>
-                          {item}
-                        </option>
-                      ))}
-                    </select>
+                      onValueChange={(industry) => setCompany({ ...company, industry })}
+                      options={INDUSTRY_OPTIONS}
+                      emptyOption="Не указана"
+                      placeholder="Не указана"
+                    />
                   </div>
 
                   <div>
                     <Label htmlFor="stage">Стадия бизнеса</Label>
-                    <select
+                    <Select
                       id="stage"
                       value={company.stage}
-                      onChange={(event) => setCompany({ ...company, stage: event.target.value })}
-                      className="h-10 w-full rounded-lg border border-ink-200 bg-white px-3 text-sm dark:border-ink-700 dark:bg-ink-900"
-                    >
-                      <option value="">Не указана</option>
-                      {STAGES.map((item) => (
-                        <option key={item} value={item}>
-                          {item}
-                        </option>
-                      ))}
-                    </select>
+                      onValueChange={(stage) => setCompany({ ...company, stage })}
+                      options={STAGE_OPTIONS}
+                      emptyOption="Не указана"
+                      placeholder="Не указана"
+                    />
                   </div>
                 </div>
 
@@ -254,8 +233,8 @@ export default function OnboardingPage() {
 
           {stepIndex === 1 ? (
             <section>
-              <h1 className="text-xl font-semibold">Расскажите о себе</h1>
-              <p className="mb-6 mt-1.5 text-sm text-ink-500">
+              <h1 className="h4">Расскажите о себе</h1>
+              <p className="mb-6 mt-2 text-14 text-muted-foreground">
                 Alex учитывает вашу роль и опыт, когда предлагает решения.
               </p>
 
@@ -310,8 +289,8 @@ export default function OnboardingPage() {
 
           {stepIndex === 2 ? (
             <section>
-              <h1 className="text-xl font-semibold">Создайте первый проект</h1>
-              <p className="mb-6 mt-1.5 text-sm text-ink-500">
+              <h1 className="h4">Создайте первый проект</h1>
+              <p className="mb-6 mt-2 text-14 text-muted-foreground">
                 Проект — это рабочий чат с Alex по конкретной задаче.
               </p>
 
@@ -338,7 +317,7 @@ export default function OnboardingPage() {
                     }
                     placeholder="Опишите задачу, проблему или цель своими словами. Например: «Хочу выйти на рынок доставки готовой еды в городе-миллионнике. Бюджет 3 млн рублей. С чего начать?»"
                   />
-                  <p className="mt-1.5 text-xs text-ink-400">
+                  <p className="mt-1.5 text-12 text-muted-foreground">
                     Можно оставить пустым и написать Alex позже.
                   </p>
                 </div>

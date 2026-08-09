@@ -16,7 +16,7 @@ from app.api.deps import (
     client_ip,
 )
 from app.core.errors import ValidationError
-from app.db.models import CompanyRole
+from app.db.models import CompanyRole, FilePurpose
 from app.schemas.common import OkResponse
 from app.schemas.files import FileDownloadOut, FileOut
 from app.services.audit_service import AuditAction
@@ -56,6 +56,8 @@ async def upload_file(
         data=data,
         filename=upload.filename or "file",
         content_type=upload.content_type or "application/octet-stream",
+        # Этим маршрутом пользуется чат: файл прикладывают к сообщению.
+        purpose=FilePurpose.chat_attachment,
     )
     await audit.record(
         AuditAction.file_uploaded,

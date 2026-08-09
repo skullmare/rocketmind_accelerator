@@ -107,7 +107,7 @@ async def safe_get_text(
 def build_api_client(
     base_url: str, *, timeout: float, headers: dict[str, str]
 ) -> httpx.AsyncClient:
-    """Создаёт клиент для доверенного API-провайдера (OpenRouter, Perplexity).
+    """Создаёт клиент для доверенного API-провайдера (RouterAI, Perplexity).
 
     Хост провайдера задан в конфигурации администратором, поэтому DNS-проверка
     здесь не нужна — важны таймаут, запрет редиректов и пул соединений.

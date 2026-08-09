@@ -1,6 +1,6 @@
 """Диалог в проекте: приём сообщений и запуск хода Alex.
 
-HTTP-запрос на отправку сообщения делает минимум работы: проверяет квоты,
+HTTP-запрос на отправку сообщения делает минимум работы: проверяет баланс,
 сохраняет реплику пользователя, создаёт «ход» (`Run`) и ставит задачу в
 очередь. Сама работа агентов идёт в воркере — она длится минуты, и держать
 на ней веб-соединение нельзя.
@@ -17,7 +17,7 @@ from uuid import UUID
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.billing.quota import QuotaService
+from app.billing.usage import UsageService
 from app.core.errors import Conflict, NotFound, ValidationError
 from app.core.logging import get_logger
 from app.db.models import (
@@ -41,9 +41,9 @@ MAX_ATTACHMENTS = 10
 class ConversationService:
     """Работа с сообщениями проекта."""
 
-    def __init__(self, session: AsyncSession, quota: QuotaService) -> None:
+    def __init__(self, session: AsyncSession, usage: UsageService) -> None:
         self._session = session
-        self._quota = quota
+        self._usage = usage
 
     async def send_message(
         self,
@@ -64,7 +64,7 @@ class ConversationService:
             )
 
         await self._assert_no_active_run(project.id)
-        budget_usd = await self._quota.assert_can_start_run(project.company_id)
+        budget_rub = await self._usage.assert_can_start_run(project.company_id)
 
         position = await self._next_position(project.id)
         user_message = Message(
@@ -88,7 +88,7 @@ class ConversationService:
             title=text[:300] or "Работа с файлами",
             user_input=text,
             status=RunStatus.queued,
-            budget={"max_cost_usd": budget_usd},
+            budget={"max_cost_rub": budget_rub},
         )
         self._session.add(run)
         await self._session.flush()

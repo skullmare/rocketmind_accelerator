@@ -22,9 +22,12 @@ from app.api.deps import (
     SettingsDep,
     client_ip,
 )
-from app.db.models import CompanyRole
+from app.core.errors import PermissionDenied, QuotaExceeded
+from app.db.models import CompanyRole, ProjectStatus
 from app.schemas.chat import ActiveRunOut, MessageOut, SendMessageIn, SendMessageOut
+from app.schemas.common import OkResponse
 from app.schemas.workspace import (
+    ProjectCreatedOut,
     ProjectCreateIn,
     ProjectOut,
     ProjectStatsOut,
@@ -39,7 +42,7 @@ router = APIRouter(tags=["projects"])
 
 @router.post(
     "/companies/{company_id}/projects",
-    response_model=ProjectOut,
+    response_model=ProjectCreatedOut,
     status_code=status.HTTP_201_CREATED,
 )
 async def create_project(
@@ -50,8 +53,13 @@ async def create_project(
     projects: ProjectServiceDep,
     conversations: ConversationServiceDep,
     audit: AuditDep,
-) -> ProjectOut:
-    """Создаёт проект. Можно сразу отправить первое сообщение Alex."""
+) -> ProjectCreatedOut:
+    """Создаёт проект. Можно сразу отправить первое сообщение Alex.
+
+    Нехватка денег на балансе не отменяет создание проекта: у новой компании
+    баланс нулевой, и иначе онбординг заканчивался бы ошибкой вместо рабочего
+    чата. Проект создаётся, ход не стартует, а причина возвращается клиенту.
+    """
     access.require(CompanyRole.member)
 
     project = await projects.create(
@@ -70,13 +78,19 @@ async def create_project(
         ip_address=client_ip(request),
     )
 
-    if payload.first_message:
+    created = ProjectCreatedOut.model_validate(project)
+    if not payload.first_message:
+        return created
+
+    try:
         _, run = await conversations.send_message(
             project=project, author=access.user, content=payload.first_message
         )
-        await enqueue_turn(run.id)
+    except QuotaExceeded as exc:
+        return created.model_copy(update={"first_message_error": exc.message})
 
-    return ProjectOut.model_validate(project)
+    await enqueue_turn(run.id)
+    return created.model_copy(update={"run_id": run.id})
 
 
 @router.get("/companies/{company_id}/projects", response_model=list[ProjectSummaryOut])
@@ -84,10 +98,14 @@ async def list_projects(
     company_id: UUID,
     access: CompanyAccessDep,
     projects: ProjectServiceDep,
-    include_archived: bool = Query(default=False),
+    status_filter: ProjectStatus = Query(default=ProjectStatus.active, alias="status"),
 ) -> list[ProjectSummaryOut]:
-    """Проекты компании со сводкой активности."""
-    rows = await projects.list_for_company(company_id, include_archived=include_archived)
+    """Проекты компании со сводкой активности.
+
+    По умолчанию — активные. Архив запрашивается явно (`status=archived`)
+    и показывается отдельным списком.
+    """
+    rows = await projects.list_for_company(company_id, status=status_filter)
     return [
         ProjectSummaryOut(
             project=ProjectOut.model_validate(row["project"]),
@@ -146,6 +164,33 @@ async def archive_project(
 async def restore_project(context: ProjectWrite, projects: ProjectServiceDep) -> ProjectOut:
     project, _ = context
     return ProjectOut.model_validate(await projects.restore(project))
+
+
+@router.delete("/projects/{project_id}", response_model=OkResponse)
+async def delete_project(
+    request: Request, context: ProjectWrite, projects: ProjectServiceDep, audit: AuditDep
+) -> OkResponse:
+    """Удаляет проект вместе с перепиской.
+
+    Удалить может администратор компании или автор проекта: остальные
+    участники могут его архивировать, но не уничтожать чужую работу.
+    """
+    project, access = context
+    if not access.can_manage_members and project.created_by != access.user.id:
+        raise PermissionDenied("Удалить проект может его автор или администратор компании")
+
+    project_id, project_name = project.id, project.name
+    await projects.delete(project)
+    await audit.record(
+        AuditAction.project_deleted,
+        actor_user_id=access.user.id,
+        company_id=access.company.id,
+        target_type="project",
+        target_id=project_id,
+        ip_address=client_ip(request),
+        payload={"name": project_name},
+    )
+    return OkResponse(message="Проект удалён")
 
 
 @router.get("/projects/{project_id}/stats", response_model=ProjectStatsOut)

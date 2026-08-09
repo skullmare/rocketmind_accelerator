@@ -5,9 +5,12 @@
 участником с достаточной ролью.
 
 Иерархия ролей: viewer < member < admin < owner.
-Отдельно существует роль администратора платформы (`is_platform_admin`) —
-она даёт доступ к настройке AI-инфраструктуры, но НЕ даёт доступа к данным
-компаний: разделение намеренное.
+
+Отдельно живёт доступ к администрированию платформы. Он выдаётся ролями
+(`roles` + `user_roles`), а роль — набор прав из `app/core/permissions.py`.
+Доступ к админ-панели НЕ даёт доступа к данным компаний: разделение
+намеренное — администратор настраивает инфраструктуру, а не читает чужие
+проекты.
 """
 
 from __future__ import annotations
@@ -19,14 +22,21 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import NotFound, PermissionDenied
+from app.core.permissions import (
+    PERMISSION_LABELS,
+    Permission,
+    parse_permissions,
+)
 from app.db.models import (
     Company,
     CompanyMember,
     CompanyRole,
     Project,
+    Role,
     Run,
     StoredFile,
     User,
+    UserRole,
 )
 from app.db.models.enums import ROLE_ORDER
 
@@ -115,8 +125,51 @@ class AccessService:
         access.require(minimum)
         return stored, access
 
-    @staticmethod
-    def require_platform_admin(user: User) -> None:
-        """Доступ к админ-панели AI-инфраструктуры."""
-        if not user.is_platform_admin:
-            raise PermissionDenied("Требуются права администратора платформы")
+    # --- Администрирование платформы ---------------------------------------
+
+    async def permissions_for(self, user: User) -> frozenset[Permission]:
+        """Права пользователя — объединение прав всех выданных ему ролей.
+
+        Единственный источник правды о доступе к админ-панели. Флаг
+        `is_platform_admin` здесь не участвует: он производный от системной
+        роли, и проверять его отдельно значило бы завести второй механизм
+        доступа, который рано или поздно разойдётся с первым.
+        """
+        rows = await self._session.execute(
+            select(Role.permissions)
+            .join(UserRole, UserRole.role_id == Role.id)
+            .where(UserRole.user_id == user.id)
+        )
+        granted: set[Permission] = set()
+        for values in rows.scalars():
+            granted.update(parse_permissions(values or []))
+        return frozenset(granted)
+
+    async def require_permission(self, user: User, permission: Permission) -> None:
+        """Требует конкретное право администрирования."""
+        if permission not in await self.permissions_for(user):
+            raise PermissionDenied(
+                f"Требуется право «{PERMISSION_LABELS[permission]}»",
+                details={"permission": permission.value},
+            )
+
+    async def require_any_of(self, user: User, *permissions: Permission) -> None:
+        """Требует хотя бы одно из перечисленных прав.
+
+        Нужно там, где один ресурс обслуживает два раздела: список
+        пользователей читают и «Пользователи», и «Балансы».
+        """
+        granted = await self.permissions_for(user)
+        if granted.isdisjoint(permissions):
+            raise PermissionDenied(
+                "Требуется одно из прав: "
+                + ", ".join(f"«{PERMISSION_LABELS[item]}»" for item in permissions),
+                details={"permissions": [item.value for item in permissions]},
+            )
+
+    async def require_any_permission(self, user: User) -> frozenset[Permission]:
+        """Требует хотя бы одно право — вход в админ-панель как таковой."""
+        granted = await self.permissions_for(user)
+        if not granted:
+            raise PermissionDenied("Доступ к администрированию не выдан")
+        return granted

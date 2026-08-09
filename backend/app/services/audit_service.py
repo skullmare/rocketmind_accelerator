@@ -26,6 +26,7 @@ class AuditAction:
 
     company_created = "company.created"
     company_updated = "company.updated"
+    company_deleted = "company.deleted"
     member_invited = "company.member_invited"
     member_role_changed = "company.member_role_changed"
     member_removed = "company.member_removed"
@@ -33,10 +34,15 @@ class AuditAction:
     project_created = "project.created"
     project_updated = "project.updated"
     project_archived = "project.archived"
+    project_deleted = "project.deleted"
 
     message_sent = "chat.message_sent"
     run_started = "run.started"
     run_cancelled = "run.cancelled"
+
+    balance_topup_started = "billing.topup_started"
+    balance_credited = "billing.balance_credited"
+    balance_transferred = "billing.balance_transferred"
 
     file_uploaded = "file.uploaded"
     file_downloaded = "file.downloaded"
@@ -56,7 +62,14 @@ class AuditAction:
     document_uploaded = "admin.document_uploaded"
     document_deleted = "admin.document_deleted"
     secret_updated = "admin.secret_updated"
-    plan_changed = "admin.plan_changed"
+    model_imported = "admin.model_imported"
+
+    role_created = "admin.role_created"
+    role_updated = "admin.role_updated"
+    role_deleted = "admin.role_deleted"
+    user_roles_changed = "admin.user_roles_changed"
+    user_active_changed = "admin.user_active_changed"
+    user_balance_credited = "admin.user_balance_credited"
 
     guardrail_triggered = "security.guardrail_triggered"
 

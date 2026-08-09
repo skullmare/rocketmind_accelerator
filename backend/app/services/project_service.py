@@ -11,7 +11,6 @@ from uuid import UUID
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.billing.quota import QuotaService
 from app.core.errors import ValidationError
 from app.db.models import Message, Project, ProjectStatus, Run, User
 
@@ -19,9 +18,8 @@ from app.db.models import Message, Project, ProjectStatus, Run, User
 class ProjectService:
     """Создание и ведение проектов."""
 
-    def __init__(self, session: AsyncSession, quota: QuotaService) -> None:
+    def __init__(self, session: AsyncSession) -> None:
         self._session = session
-        self._quota = quota
 
     async def create(
         self,
@@ -32,12 +30,10 @@ class ProjectService:
         description: str | None = None,
         goal: str | None = None,
     ) -> Project:
-        """Создаёт проект с проверкой лимита тарифа."""
+        """Создаёт проект. Количество проектов не ограничено."""
         clean_name = name.strip()
         if not clean_name:
             raise ValidationError("Название проекта не может быть пустым")
-
-        await self._quota.assert_can_create_project(company_id)
 
         project = Project(
             company_id=company_id,
@@ -51,9 +47,14 @@ class ProjectService:
         return project
 
     async def list_for_company(
-        self, company_id: UUID, *, include_archived: bool = False
+        self, company_id: UUID, *, status: ProjectStatus | None = ProjectStatus.active
     ) -> list[dict[str, object]]:
-        """Список проектов со сводкой активности для дашборда."""
+        """Список проектов со сводкой активности для дашборда.
+
+        `status = None` — все проекты. Архив показывается отдельным списком,
+        а не примешивается к активным: это разные режимы работы, и в общей
+        куче архивный проект выглядит рабочим.
+        """
         statement = (
             select(
                 Project,
@@ -65,8 +66,8 @@ class ProjectService:
             .group_by(Project.id)
             .order_by(desc(func.coalesce(func.max(Message.created_at), Project.created_at)))
         )
-        if not include_archived:
-            statement = statement.where(Project.status == ProjectStatus.active)
+        if status is not None:
+            statement = statement.where(Project.status == status)
 
         rows = await self._session.execute(statement)
         return [
@@ -96,6 +97,20 @@ class ProjectService:
         await self._session.flush()
         return project
 
+    async def delete(self, project: Project) -> None:
+        """Удаляет проект вместе с перепиской и ходами.
+
+        Что переживает удаление и почему:
+          * загруженные файлы остаются файлами компании (`project_id`
+            обнуляется) — их могли приложить и в другие проекты, и человек
+            вправе переиспользовать их дальше;
+          * записи потребления остаются в биллинге: счёт за уже выполненную
+            работу не должен меняться от уборки в проектах.
+        Всё остальное — сообщения, ходы, шаги и события — удаляется каскадом.
+        """
+        await self._session.delete(project)
+        await self._session.flush()
+
     async def stats(self, project_id: UUID) -> dict[str, object]:
         """Сводка по проекту: сообщения, ходы, суммарная стоимость."""
         messages = await self._session.scalar(
@@ -105,10 +120,10 @@ class ProjectService:
             select(func.count(Run.id)).where(Run.project_id == project_id)
         )
         cost = await self._session.scalar(
-            select(func.coalesce(func.sum(Run.cost_usd), 0.0)).where(Run.project_id == project_id)
+            select(func.coalesce(func.sum(Run.cost_rub), 0.0)).where(Run.project_id == project_id)
         )
         return {
             "messages": int(messages or 0),
             "runs": int(runs or 0),
-            "cost_usd": round(float(cost or 0.0), 4),
+            "cost_rub": round(float(cost or 0.0), 4),
         }

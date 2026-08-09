@@ -13,7 +13,14 @@ from app.db.models.ai import (
     Tool,
 )
 from app.db.models.audit import AuditLog, IntegrationSecret
-from app.db.models.billing import Subscription, UsageRecord
+from app.db.models.billing import (
+    BalanceEntry,
+    CompanyBalance,
+    Payment,
+    UsageRecord,
+    UserBalance,
+    UserBalanceEntry,
+)
 from app.db.models.conversation import (
     ConversationSummary,
     Message,
@@ -22,18 +29,19 @@ from app.db.models.conversation import (
 )
 from app.db.models.enums import (
     AgentCategory,
+    BalanceEntryKind,
     CompanyRole,
     DocumentStatus,
+    FilePurpose,
     FileScanStatus,
     OtpPurpose,
-    PlanTier,
+    PaymentStatus,
     ProjectStatus,
     RunStatus,
     StepStatus,
-    SubscriptionStatus,
     UsageKind,
 )
-from app.db.models.identity import AuthCode, User, UserSession
+from app.db.models.identity import AuthCode, Role, User, UserRole, UserSession
 from app.db.models.knowledge import (
     EMBEDDING_DIM,
     Document,
@@ -54,13 +62,17 @@ __all__ = [
     "AgentTool",
     "AuditLog",
     "AuthCode",
+    "BalanceEntry",
+    "BalanceEntryKind",
     "Company",
+    "CompanyBalance",
     "CompanyMember",
     "CompanyRole",
     "ConversationSummary",
     "Document",
     "DocumentChunk",
     "DocumentStatus",
+    "FilePurpose",
     "FileScanStatus",
     "IntegrationSecret",
     "KnowledgeBase",
@@ -68,20 +80,23 @@ __all__ = [
     "MessageRole",
     "MessageStatus",
     "OtpPurpose",
-    "PlanTier",
+    "Payment",
+    "PaymentStatus",
     "Project",
     "ProjectStatus",
+    "Role",
     "Run",
     "RunEvent",
     "RunStatus",
     "RunStep",
     "StepStatus",
     "StoredFile",
-    "Subscription",
-    "SubscriptionStatus",
     "Tool",
     "UsageKind",
     "UsageRecord",
     "User",
+    "UserBalance",
+    "UserBalanceEntry",
+    "UserRole",
     "UserSession",
 ]

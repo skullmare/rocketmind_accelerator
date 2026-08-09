@@ -19,6 +19,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.ai.providers.catalog import CatalogModel
 from app.ai.tools.registry import TOOL_IMPLEMENTATIONS
 from app.core.errors import Conflict, NotFound, ValidationError
 from app.core.logging import get_logger
@@ -29,7 +30,10 @@ from app.db.models import (
     AgentTool,
     AIModel,
     Document,
+    DocumentStatus,
+    FilePurpose,
     KnowledgeBase,
+    StoredFile,
     Tool,
 )
 
@@ -212,7 +216,12 @@ class ToolAdminService:
 
 
 class ModelAdminService:
-    """CRUD моделей."""
+    """Модели, подключённые к платформе.
+
+    Модели не заводятся вручную: их список и цены публикует RouterAI.
+    Администратор выбирает модель из каталога, а её характеристики приезжают
+    вместе с ней — так прайс в системе не расходится с прайсом провайдера.
+    """
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
@@ -229,13 +238,77 @@ class ModelAdminService:
             raise NotFound("Модель не найдена")
         return model
 
-    async def create(self, payload: dict[str, Any]) -> AIModel:
-        model = AIModel(**payload)
-        self._session.add(model)
+    async def connected_keys(self) -> set[str]:
+        """Идентификаторы уже подключённых моделей — чтобы каталог их отмечал."""
+        rows = await self._session.execute(select(AIModel.model_key))
+        return set(rows.scalars())
+
+    async def import_from_catalog(self, catalog_model: CatalogModel) -> AIModel:
+        """Подключает модель из каталога RouterAI.
+
+        Повторный импорт не создаёт дубль, а обновляет цены и лимиты: это же
+        действие используется для синхронизации прайса.
+        """
+        existing = await self._session.execute(
+            select(AIModel).where(
+                AIModel.provider == "routerai", AIModel.model_key == catalog_model.model_key
+            )
+        )
+        model = existing.scalar_one_or_none()
+
+        if model is None:
+            model = AIModel(provider="routerai", model_key=catalog_model.model_key)
+            self._session.add(model)
+
+        model.display_name = catalog_model.display_name
+        model.description = catalog_model.description or None
+        model.input_price_per_1m = catalog_model.input_price_per_1m
+        model.output_price_per_1m = catalog_model.output_price_per_1m
+        model.context_window = catalog_model.context_window
+        model.max_output_tokens = catalog_model.max_output_tokens
+        model.supports_tools = catalog_model.supports_tools
+        model.supports_json_mode = catalog_model.supports_json_mode
+        model.is_active = True
         await self._session.flush()
-        if model.is_default:
-            await self._make_single_default(model.id)
+
+        # Первая подключённая модель обязана стать моделью по умолчанию:
+        # без неё агенты без явной модели остались бы без исполнителя.
+        if not await self._has_default():
+            await self.set_default(model.id)
+
+        log.info("model_imported", model_key=model.model_key)
         return model
+
+    async def sync_prices(self, catalog_models: list[CatalogModel]) -> int:
+        """Обновляет цены подключённых моделей по каталогу; возвращает их число."""
+        by_key = {item.model_key: item for item in catalog_models}
+        updated = 0
+        for model in await self.list_all():
+            catalog_model = by_key.get(model.model_key)
+            if catalog_model is None:
+                continue
+            model.input_price_per_1m = catalog_model.input_price_per_1m
+            model.output_price_per_1m = catalog_model.output_price_per_1m
+            model.context_window = catalog_model.context_window
+            updated += 1
+        await self._session.flush()
+        log.info("model_prices_synced", models=updated)
+        return updated
+
+    async def set_default(self, model_id: UUID) -> AIModel:
+        """Назначает модель по умолчанию."""
+        model = await self.get(model_id)
+        model.is_default = True
+        model.is_active = True
+        await self._make_single_default(model.id)
+        await self._session.flush()
+        return model
+
+    async def _has_default(self) -> bool:
+        total = await self._session.scalar(
+            select(func.count(AIModel.id)).where(AIModel.is_default.is_(True))
+        )
+        return bool(total)
 
     async def update(self, model_id: UUID, payload: dict[str, Any]) -> AIModel:
         """Обновляет модель. `is_default` снимается у всех остальных."""
@@ -249,7 +322,7 @@ class ModelAdminService:
         return model
 
     async def delete(self, model_id: UUID) -> None:
-        """Удаляет модель. Агенты, ссылавшиеся на неё, перейдут на модель по умолчанию."""
+        """Отключает модель. Агенты, ссылавшиеся на неё, перейдут на модель по умолчанию."""
         model = await self.get(model_id)
         if model.is_default:
             raise Conflict("Нельзя удалить модель по умолчанию — сначала назначьте другую")
@@ -334,10 +407,16 @@ class KnowledgeAdminService:
         return f"{base}-{uuid4().hex[:6]}"
 
     async def delete_base(self, base_id: UUID) -> None:
-        """Удаляет базу знаний вместе с документами и векторами (каскад в БД)."""
+        """Удаляет базу знаний вместе с документами и векторами (каскад в БД).
+
+        Подключения базы к агентам снимаются тем же каскадом: агент просто
+        перестаёт видеть эти документы, его собственная настройка не страдает.
+        Исходные файлы в хранилище остаются — их можно переиспользовать.
+        """
         base = await self.get_base(base_id)
         await self._session.delete(base)
         await self._session.flush()
+        log.info("knowledge_base_deleted", slug=base.slug)
 
     async def list_documents(self, base_id: UUID) -> list[Document]:
         rows = await self._session.execute(
@@ -369,9 +448,103 @@ class KnowledgeAdminService:
         await self._session.flush()
         return document
 
+    async def attach_existing_file(
+        self, *, knowledge_base_id: UUID, file_id: UUID, title: str | None = None
+    ) -> Document:
+        """Подключает к базе знаний уже загруженный файл.
+
+        Загружать один и тот же документ повторно незачем: файл лежит в
+        хранилище, и в новую базу знаний он добавляется ссылкой. Заново
+        выполняется только индексация — у каждой базы свои параметры
+        нарезки и своя коллекция векторов.
+        """
+        base = await self.get_base(knowledge_base_id)
+        stored = await self._session.get(StoredFile, file_id)
+        if stored is None:
+            raise NotFound("Файл не найден")
+        if stored.company_id != base.company_id:
+            raise ValidationError("Файл принадлежит другому владельцу")
+
+        duplicate = await self._session.execute(
+            select(Document).where(
+                Document.knowledge_base_id == knowledge_base_id, Document.file_id == file_id
+            )
+        )
+        if duplicate.scalar_one_or_none() is not None:
+            raise Conflict("Этот документ уже есть в базе знаний")
+
+        if stored.purpose != FilePurpose.knowledge_document:
+            # Проверка повторяет фильтр списка: список — это подсказка
+            # интерфейсу, а запрет должен работать и на прямой вызов API.
+            raise ValidationError(
+                "Этот файл загружали не как документ базы знаний. "
+                "Подключить можно только файлы, которые уже использовались "
+                "с этой целью."
+            )
+
+        return await self.create_document(
+            knowledge_base_id=knowledge_base_id,
+            company_id=base.company_id,
+            file_id=stored.id,
+            title=title or stored.filename,
+            checksum=stored.checksum,
+        )
+
+    async def reusable_files(
+        self, *, company_id: UUID | None = None, limit: int = 200
+    ) -> list[StoredFile]:
+        """Файлы, которые можно подключить к базе знаний повторно.
+
+        Предлагаются только файлы, загруженные как документы базы знаний.
+        В том же хранилище лежат вложения переписки и аватарки агентов —
+        документами они не являются, и место им не здесь. Назначение файла
+        известно с момента загрузки (`StoredFile.purpose`) и не выводится
+        задним числом из того, куда файл успели подключить.
+
+        Владелец файла обязан совпадать с владельцем базы знаний, поэтому
+        выборка идёт строго по `company_id` (пусто = файлы платформы).
+        Сгенерированные системой файлы исключены: это результаты работы
+        агентов, а не исходные документы.
+        """
+        owner = (
+            StoredFile.company_id.is_(None)
+            if company_id is None
+            else StoredFile.company_id == company_id
+        )
+        rows = await self._session.execute(
+            select(StoredFile)
+            .where(
+                owner,
+                StoredFile.is_generated.is_(False),
+                StoredFile.purpose == FilePurpose.knowledge_document,
+            )
+            .order_by(StoredFile.created_at.desc())
+            .limit(min(limit, 500))
+        )
+        return list(rows.scalars())
+
     async def delete_document(self, document_id: UUID) -> None:
+        """Удаляет документ и его векторы; сам файл остаётся в хранилище."""
         document = await self._session.get(Document, document_id)
         if document is None:
             raise NotFound("Документ не найден")
+
+        base_id = document.knowledge_base_id
         await self._session.delete(document)
+        await self._session.flush()
+        await self._refresh_document_count(base_id)
+
+    async def _refresh_document_count(self, knowledge_base_id: UUID) -> None:
+        """Пересчитывает счётчик проиндексированных документов базы знаний."""
+        total = await self._session.scalar(
+            select(func.count(Document.id)).where(
+                Document.knowledge_base_id == knowledge_base_id,
+                Document.status == DocumentStatus.indexed,
+            )
+        )
+        await self._session.execute(
+            update(KnowledgeBase)
+            .where(KnowledgeBase.id == knowledge_base_id)
+            .values(document_count=int(total or 0))
+        )
         await self._session.flush()

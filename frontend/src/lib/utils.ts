@@ -1,5 +1,20 @@
 import { type ClassValue, clsx } from "clsx";
-import { twMerge } from "tailwind-merge";
+import { extendTailwindMerge } from "tailwind-merge";
+
+/**
+ * Размерная шкала дизайн-системы: `text-14`, `text-16` и так далее.
+ *
+ * tailwind-merge знает стандартную шкалу (`text-sm`, `text-lg`) и о нашей
+ * не догадывается: `text-14` он принимал за цвет текста и вычёркивал
+ * настоящий цвет, стоявший раньше в списке классов. Так жёлтая кнопка
+ * теряла `text-primary-foreground` и в тёмной теме получала белый текст
+ * по наследству — на жёлтом фоне он не читается.
+ */
+const FONT_SIZES = [10, 12, 14, 16, 18, 19, 20, 24, 25, 28, 30, 32, 40, 52, 80].map(String);
+
+const twMerge = extendTailwindMerge({
+  extend: { classGroups: { "font-size": [{ text: FONT_SIZES }] } },
+});
 
 /** Объединяет классы Tailwind, разрешая конфликты в пользу последнего. */
 export function cn(...inputs: ClassValue[]): string {
@@ -38,10 +53,35 @@ export function formatDuration(seconds: number): string {
   return `${minutes} мин ${Math.round(seconds % 60)} с`;
 }
 
-/** Стоимость в долларах с разумной точностью. */
-export function formatCost(usd: number): string {
-  if (usd < 0.01) return "< $0.01";
-  return `$${usd.toFixed(2)}`;
+/** Стоимость в рублях с разумной точностью. */
+export function formatCost(rub: number): string {
+  if (rub < 0.01) return "< 0,01 ₽";
+  return `${rub.toFixed(2)} ₽`;
+}
+
+/**
+ * Сумма в рублях.
+ *
+ * Точность подбирается под величину: баланс и пополнения показываются до
+ * копеек, а стоимость одного вызова модели бывает меньше копейки — округлив
+ * её до копеек, мы показали бы пользователю сплошные нули.
+ */
+export function formatRub(amount: number): string {
+  const fractionDigits = Math.abs(amount) > 0 && Math.abs(amount) < 1 ? 4 : 2;
+  return `${amount.toLocaleString("ru-RU", {
+    minimumFractionDigits: fractionDigits,
+    maximumFractionDigits: fractionDigits,
+  })} ₽`;
+}
+
+/** Дата и время в местном формате — для журналов биллинга. */
+export function formatDateTime(iso: string): string {
+  return new Date(iso).toLocaleString("ru-RU", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 /** Инициалы для аватарки-заглушки. */

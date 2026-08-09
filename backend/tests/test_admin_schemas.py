@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from app.schemas.admin import (
     AgentUpdateIn,
-    AIModelIn,
+    AIModelImportIn,
     AIModelUpdateIn,
     KnowledgeBaseIn,
 )
@@ -63,10 +63,16 @@ def test_model_can_be_made_default_alone() -> None:
     assert payload == {"is_default": True}
 
 
-def test_model_creation_still_requires_identity() -> None:
-    """Создание модели по-прежнему требует идентификатор и название."""
+def test_model_import_needs_only_catalog_key() -> None:
+    """Форма добавления модели убрана: подключение идёт по ключу каталога.
+
+    Название, цены и лимиты приезжают из каталога RouterAI, поэтому
+    администратору нечего вводить руками и негде ошибиться в цене.
+    """
+    assert AIModelImportIn(model_key="openai/gpt-4.1-mini").model_key == "openai/gpt-4.1-mini"
+
     with pytest.raises(ValidationError):
-        AIModelIn(display_name="GPT")  # type: ignore[call-arg]
+        AIModelImportIn(model_key="")
 
 
 # --- Базы знаний ------------------------------------------------------------

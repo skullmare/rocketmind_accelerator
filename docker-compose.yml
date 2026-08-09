@@ -51,7 +51,12 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     restart: unless-stopped
-    env_file: [.env]
+    # Compose объединяет списки env_file из base и overlay, поэтому в
+    # production, где переменные лежат в .env.production, файла разработки
+    # на сервере просто нет — его отсутствие не должно ронять запуск.
+    env_file:
+      - path: .env
+        required: false
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-raccel}:${POSTGRES_PASSWORD:-raccel}@postgres:5432/${POSTGRES_DB:-raccel}
       REDIS_URL: redis://redis:6379/0
@@ -73,7 +78,12 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     restart: unless-stopped
-    env_file: [.env]
+    # Compose объединяет списки env_file из base и overlay, поэтому в
+    # production, где переменные лежат в .env.production, файла разработки
+    # на сервере просто нет — его отсутствие не должно ронять запуск.
+    env_file:
+      - path: .env
+        required: false
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-raccel}:${POSTGRES_PASSWORD:-raccel}@postgres:5432/${POSTGRES_DB:-raccel}
       REDIS_URL: redis://redis:6379/0

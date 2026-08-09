@@ -2,24 +2,43 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.billing.balance import BalanceService
+from app.billing.transfers import TransferService
 from app.core.errors import Conflict, NotFound, PermissionDenied, ValidationError
+from app.core.logging import get_logger
 from app.core.text import slugify
-from app.db.models import Company, CompanyMember, CompanyRole, User
+from app.db.models import (
+    Company,
+    CompanyMember,
+    CompanyRole,
+    StoredFile,
+    User,
+)
 from app.db.models.enums import ROLE_ORDER
 from app.services.access import AccessService
+from app.storage.s3 import S3Storage
+
+log = get_logger(__name__)
 
 
 class CompanyService:
-    """Создание компаний и управление участниками."""
+    """Создание и удаление компаний, управление участниками."""
 
-    def __init__(self, session: AsyncSession, access: AccessService) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        access: AccessService,
+        storage: S3Storage,
+    ) -> None:
         self._session = session
         self._access = access
+        self._storage = storage
 
     async def create(
         self,
@@ -33,7 +52,11 @@ class CompanyService:
         description: str | None = None,
         owner_position: str | None = None,
     ) -> Company:
-        """Создаёт компанию и делает пользователя её владельцем."""
+        """Создаёт компанию и делает пользователя её владельцем.
+
+        Количество компаний у пользователя не ограничено: у каждой свой
+        баланс, свои проекты и свой контекст.
+        """
         clean_name = name.strip()
         if not clean_name:
             raise ValidationError("Название компании не может быть пустым")
@@ -59,8 +82,57 @@ class CompanyService:
                 position=owner_position,
             )
         )
+        # Баланс заводится сразу, а не при первом списании: иначе параллельные
+        # вызовы моделей в первом же ходе гонялись бы за право создать строку.
+        # Начинается он с нуля: подарочных начислений в системе нет, работа
+        # агентов оплачивается пополнением.
+        await BalanceService(self._session).snapshot(company.id)
         await self._session.flush()
         return company
+
+    async def delete(self, company: Company, actor: User) -> Decimal:
+        """Удаляет компанию и переносит её остаток владельцу.
+
+        Удалять может только владелец: вместе с компанией исчезают проекты,
+        переписка, файлы и базы знаний всех её участников. Деньги при этом
+        не сгорают — остаток уходит на личный баланс владельца, откуда его
+        можно перевести в другую компанию.
+        """
+        if company.owner_id != actor.id:
+            raise PermissionDenied("Удалить компанию может только её владелец")
+
+        transferred = await TransferService(self._session).company_to_owner(company)
+        await self._purge_files(company.id)
+
+        # Остальное удаляют каскады внешних ключей: проекты, участники,
+        # запуски, сообщения, базы знаний и журнал баланса привязаны
+        # к компании с ON DELETE CASCADE.
+        await self._session.delete(company)
+        await self._session.flush()
+        log.info(
+            "company_deleted",
+            company_id=str(company.id),
+            actor_id=str(actor.id),
+            transferred_rub=str(transferred),
+        )
+        return transferred
+
+    async def _purge_files(self, company_id: UUID) -> None:
+        """Удаляет объекты компании из хранилища перед удалением записей.
+
+        Записи в БД уберёт каскад, но S3 о нём не знает: без этого шага
+        файлы удалённой компании остались бы в бакете навсегда. Ошибку
+        хранилища не поднимаем — удаление компании важнее, а осиротевший
+        объект виден в логах.
+        """
+        rows = await self._session.execute(
+            select(StoredFile.object_key).where(StoredFile.company_id == company_id)
+        )
+        for object_key in rows.scalars():
+            try:
+                await self._storage.delete(object_key)
+            except Exception as exc:  # noqa: BLE001 - хранилище не должно блокировать удаление
+                log.warning("company_file_purge_failed", key=object_key, error=str(exc))
 
     async def list_for_user(self, user: User) -> list[tuple[Company, CompanyRole]]:
         """Компании пользователя вместе с его ролью в каждой."""
@@ -136,11 +208,10 @@ class CompanyService:
     ) -> CompanyMember:
         """Меняет роль участника.
 
-        Нельзя назначить роль выше собственной и нельзя снять последнего владельца.
+        Нельзя назначить роль выше собственной, тронуть участника старше себя
+        и снять последнего владельца.
         """
-        member = await self._session.get(CompanyMember, member_id)
-        if member is None or member.company_id != company_id:
-            raise NotFound("Участник не найден")
+        member = await self._get_member(company_id, member_id, actor_role=actor_role)
 
         if ROLE_ORDER[role] > ROLE_ORDER[actor_role]:
             raise PermissionDenied("Нельзя назначить роль выше собственной")
@@ -152,15 +223,33 @@ class CompanyService:
         await self._session.flush()
         return member
 
-    async def remove_member(self, company_id: UUID, member_id: UUID) -> None:
-        member = await self._session.get(CompanyMember, member_id)
-        if member is None or member.company_id != company_id:
-            raise NotFound("Участник не найден")
+    async def remove_member(
+        self, company_id: UUID, member_id: UUID, *, actor_role: CompanyRole
+    ) -> CompanyMember:
+        """Удаляет участника из компании и возвращает удалённую запись."""
+        member = await self._get_member(company_id, member_id, actor_role=actor_role)
         if member.role == CompanyRole.owner:
             await self._assert_not_last_owner(company_id)
 
         await self._session.delete(member)
         await self._session.flush()
+        return member
+
+    async def _get_member(
+        self, company_id: UUID, member_id: UUID, *, actor_role: CompanyRole
+    ) -> CompanyMember:
+        """Участник компании, которого текущей роли позволено менять.
+
+        Администратор управляет участниками, но не владельцами: иначе роль
+        admin давала бы возможность выдавить владельца из его же компании.
+        """
+        member = await self._session.get(CompanyMember, member_id)
+        if member is None or member.company_id != company_id:
+            raise NotFound("Участник не найден")
+
+        if ROLE_ORDER[CompanyRole(member.role)] > ROLE_ORDER[actor_role]:
+            raise PermissionDenied("Нельзя менять участника с ролью выше собственной")
+        return member
 
     async def _assert_not_last_owner(self, company_id: UUID) -> None:
         """Компания не может остаться без владельца."""

@@ -75,6 +75,7 @@ async def generate_conversation_title(
             ),
             binding,
             context="alex:title",
+            agent_key="alex",
         )
     except Exception as exc:  # noqa: BLE001 - заголовок не критичен
         log.warning("title_generation_failed", error=str(exc))

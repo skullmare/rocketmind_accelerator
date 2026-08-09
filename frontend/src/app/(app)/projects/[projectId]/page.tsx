@@ -19,6 +19,7 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ArrowDown, MessageSquare, Sparkles } from "lucide-react";
+import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -27,11 +28,13 @@ import { Composer } from "@/components/chat/composer";
 import { MessageItem } from "@/components/chat/message-item";
 import { StatusLine } from "@/components/chat/status-line";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useRunStream } from "@/hooks/use-run-stream";
 import { useStickToBottom } from "@/hooks/use-stick-to-bottom";
 import { api } from "@/lib/api";
+import { clearDraft, readDraft } from "@/lib/draft";
 import type { Message, TimelineNode } from "@/lib/types";
 import { cn, formatCost } from "@/lib/utils";
 
@@ -43,6 +46,14 @@ const SUGGESTIONS = [
 ];
 
 const TERMINAL_STATUSES = ["completed", "failed", "cancelled"];
+
+/**
+ * Как часто перечитывать историю, пока сервер дописывает ответ.
+ *
+ * Опрос живёт секунды и заканчивается сам: сообщение сохраняется в том же
+ * блоке, что публикует событие о завершении хода.
+ */
+const SAVED_ANSWER_POLL_MS = 700;
 
 export default function ProjectChatPage() {
   const params = useParams<{ projectId: string }>();
@@ -58,9 +69,23 @@ export default function ProjectChatPage() {
     queryFn: () => api.projects.get(projectId),
   });
 
+  // Ход завершился, но сохранённый ответ ещё не появился в истории: сервер
+  // записывает пайплайн уже после события о завершении. До тех пор историю
+  // перечитываем — это единственный отрезок, где данные устаревают сами.
+  const [awaitingSaved, setAwaitingSaved] = useState(false);
+
   const messages = useQuery({
     queryKey: ["messages", projectId],
     queryFn: () => api.chat.messages(projectId, { limit: 100 }),
+    refetchInterval: awaitingSaved ? SAVED_ANSWER_POLL_MS : false,
+  });
+
+  // Баланс компании проекта: на нуле ход не стартует, и сказать об этом
+  // нужно до отправки сообщения.
+  const balance = useQuery({
+    queryKey: ["balance", project.data?.company_id],
+    queryFn: () => api.billing.balance(project.data!.company_id),
+    enabled: Boolean(project.data),
   });
 
   // Ход мог остаться незавершённым после перезагрузки страницы.
@@ -83,26 +108,35 @@ export default function ProjectChatPage() {
   const settled = TERMINAL_STATUSES.includes(stream.status);
   const isWorking = Boolean(activeRunId) && !settled;
 
-  // Сохранённый ответ на этот ход, если история его уже вернула.
-  const savedAnswer = (messages.data ?? []).find((message) => message.id === stream.messageId);
+  // Сохранённый ответ на этот ход, если история его уже вернула. Пока сервер
+  // дописывает сообщение, оно лежит в истории со статусом `streaming` —
+  // это ещё не финальная версия.
+  const savedAnswer = (messages.data ?? []).find(
+    (message) => message.id === stream.messageId && message.status !== "streaming",
+  );
 
-  // Ход отпускается только после того, как сервер отдал сохранённый пайплайн.
+  // Ход отпускается только после того, как сервер отдал сохранённый ответ.
   // Сохранение происходит уже после события о завершении, и без этой проверки
-  // пайплайн на мгновение исчезал бы с экрана.
-  if (activeRunId && settled && savedAnswer && savedAnswer.timeline.length > 0) {
+  // сообщение на мгновение исчезало бы с экрана и появлялось заново.
+  if (activeRunId && settled && savedAnswer) {
     setActiveRunId(null);
   }
 
-  // Когда ход завершился — перечитываем историю, чтобы получить
-  // финальное сообщение со всеми артефактами и метаданными.
+  // Ждать нечего, если сообщения у хода так и не появилось: ход оборвался
+  // раньше первого токена, и опрашивать историю не за чем.
+  const waiting = Boolean(activeRunId) && settled && Boolean(stream.messageId) && !savedAnswer;
+  if (waiting !== awaitingSaved) setAwaitingSaved(waiting);
+
+  // Ход завершился — список проектов показывает время последней активности.
   useEffect(() => {
-    if (!activeRunId || !settled) return;
-    const timer = setTimeout(() => {
-      void queryClient.invalidateQueries({ queryKey: ["messages", projectId] });
-      void queryClient.invalidateQueries({ queryKey: ["projects"] });
-    }, 500);
-    return () => clearTimeout(timer);
-  }, [settled, activeRunId, projectId, queryClient]);
+    if (!settled) return;
+    void queryClient.invalidateQueries({ queryKey: ["projects"] });
+  }, [settled, queryClient]);
+
+  // Текст, который человек написал в онбординге, но который не ушёл из-за
+  // пустого баланса. Читается один раз при открытии проекта и убирается,
+  // когда сообщение действительно отправлено.
+  const [draft] = useState(() => readDraft(projectId));
 
   // Первый показ истории: сразу у последнего сообщения, без прокрутки на глазах.
   useLayoutEffect(() => {
@@ -112,6 +146,7 @@ export default function ProjectChatPage() {
   const sendMessage = useCallback(
     async (content: string, attachmentIds: string[]) => {
       const { run_id } = await api.chat.send(projectId, content, attachmentIds);
+      clearDraft(projectId);
       await queryClient.invalidateQueries({ queryKey: ["messages", projectId] });
       setActiveRunId(run_id);
       jumpToBottom();
@@ -119,11 +154,13 @@ export default function ProjectChatPage() {
     [projectId, queryClient, jumpToBottom],
   );
 
-  // Пока идёт ход, сообщение Alex наполняется из потока. Плейсхолдер нужен
-  // только до того, как сервер отдаст сохранённое сообщение.
+  // Сообщение Alex наполняется из потока и остаётся на экране до тех пор,
+  // пока история не вернёт сохранённую версию с тем же идентификатором.
+  // Убирать плейсхолдер сразу по завершении хода нельзя: сервер дописывает
+  // сообщение уже после события, и оно исчезало бы, чтобы появиться заново.
   const renderedMessages: Message[] = useMemo(() => {
     const history = messages.data ?? [];
-    if (!isWorking || !stream.messageId) return history;
+    if (!stream.messageId) return history;
     if (history.some((message) => message.id === stream.messageId)) return history;
 
     return [
@@ -142,7 +179,7 @@ export default function ProjectChatPage() {
         created_at: new Date().toISOString(),
       },
     ];
-  }, [messages.data, isWorking, stream.messageId, activeRunId]);
+  }, [messages.data, stream.messageId, activeRunId]);
 
   /**
    * Пайплайн сообщения: пока сервер не отдал сохранённый — показываем
@@ -155,7 +192,7 @@ export default function ProjectChatPage() {
 
   if (project.isLoading) {
     return (
-      <div className="mx-auto max-w-3xl space-y-4 p-8">
+      <div className="mx-auto max-w-3xl space-y-4 p-4 sm:p-8">
         <Skeleton className="h-7 w-56" />
         <Skeleton className="h-24 w-full" />
         <Skeleton className="h-24 w-full" />
@@ -166,25 +203,25 @@ export default function ProjectChatPage() {
   return (
     <div className="flex h-full flex-col">
       {/* Шапка проекта */}
-      <header className="flex items-center justify-between border-b border-ink-200 px-6 py-3 dark:border-ink-800">
+      <header className="flex items-center justify-between gap-3 border-b border-border px-4 py-3 sm:px-6">
         <div className="min-w-0">
-          <h1 className="truncate font-semibold text-ink-900 dark:text-white">
-            {project.data?.name}
-          </h1>
+          <h1 className="h5 truncate text-foreground">{project.data?.name}</h1>
           {project.data?.goal ? (
-            <p className="truncate text-xs text-ink-500">{project.data.goal}</p>
+            <p className="truncate text-12 text-muted-foreground">{project.data.goal}</p>
           ) : null}
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
           {isWorking ? (
-            <Badge variant="brand">
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-brand-700" />
+            <Badge variant="yellow-subtle">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />
               Alex работает
             </Badge>
           ) : null}
-          {stream.costUsd > 0 ? (
-            <span className="text-xs text-ink-400">{formatCost(stream.costUsd)}</span>
+          {stream.costRub > 0 ? (
+            <span className="font-caption text-12 text-muted-foreground">
+              {formatCost(stream.costRub)}
+            </span>
           ) : null}
         </div>
       </header>
@@ -205,7 +242,7 @@ export default function ProjectChatPage() {
           // позицию сама и конфликтует с нашим удержанием низа.
           style={{ overflowAnchor: "none" }}
         >
-          <div ref={contentRef} className="mx-auto max-w-3xl px-6 py-4">
+          <div ref={contentRef} className="mx-auto max-w-3xl px-4 py-4 sm:px-6">
             {messages.isLoading ? (
               <div className="space-y-4">
                 <Skeleton className="h-16 w-2/3" />
@@ -223,9 +260,9 @@ export default function ProjectChatPage() {
                         key={suggestion}
                         type="button"
                         onClick={() => void sendMessage(suggestion, [])}
-                        className="flex items-center gap-2.5 rounded-xl border border-ink-200 px-4 py-3 text-left text-sm transition-colors hover:border-brand hover:bg-brand-50/50 dark:border-ink-800 dark:hover:bg-brand-900/10"
+                        className="flex items-center gap-2.5 rounded-lg border border-border bg-card px-4 py-3 text-left text-14 transition-colors duration-fast ease-standard hover:border-ring hover:bg-yellow-900"
                       >
-                        <Sparkles className="h-4 w-4 shrink-0 text-brand-600" />
+                        <Sparkles className="h-4 w-4 shrink-0 text-yellow-fg-subtle" />
                         {suggestion}
                       </button>
                     ))}
@@ -243,15 +280,16 @@ export default function ProjectChatPage() {
               ))
             )}
 
-            {/* Что система делает прямо сейчас + возможность остановить ход. */}
+            {/* Что система делает прямо сейчас + возможность остановить ход.
+                Отступ слева — под аватаркой Alex: 48px картинки и 12px зазора. */}
             {isWorking ? (
-              <div className="ml-12">
+              <div className="ml-[3.75rem]">
                 <StatusLine text={stream.statusLine} onCancel={() => void stream.cancel()} />
               </div>
             ) : null}
 
             {stream.error ? (
-              <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900/50 dark:bg-amber-900/20 dark:text-amber-200">
+              <div className="mt-3 flex items-start gap-2 rounded-lg border border-terracotta-700 bg-terracotta-900 p-3 text-14 text-terracotta-fg-subtle">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                 {stream.error}
               </div>
@@ -265,7 +303,7 @@ export default function ProjectChatPage() {
             type="button"
             onClick={scrollToBottom}
             aria-label="К последнему сообщению"
-            className="absolute bottom-4 left-1/2 flex h-9 w-9 -translate-x-1/2 items-center justify-center rounded-full border border-ink-200 bg-white text-ink-600 shadow-lg transition-colors hover:text-ink-900 dark:border-ink-700 dark:bg-ink-900 dark:text-ink-300 dark:hover:text-white"
+            className="absolute bottom-4 left-1/2 flex h-10 w-10 -translate-x-1/2 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition-colors duration-fast ease-standard hover:border-rm-gray-4 hover:text-foreground"
           >
             <ArrowDown className="h-4 w-4" />
           </button>
@@ -273,13 +311,27 @@ export default function ProjectChatPage() {
       </div>
 
       {/* Ввод */}
-      <div className="border-t border-ink-200 px-6 py-4 dark:border-ink-800">
-        <div className="mx-auto max-w-3xl">
+      <div className="border-t border-border px-3 py-3 sm:px-6 sm:py-4">
+        <div className="mx-auto max-w-3xl space-y-3">
+          {/* Пустой баланс объясняется до отправки, а не ошибкой после неё:
+              у новой компании он нулевой, и это нормальное состояние. */}
+          {balance.data && balance.data.amount_rub <= 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-rm-gray-1 px-4 py-3">
+              <p className="text-14 text-foreground">
+                Баланс компании пуст — Alex не возьмётся за задачу, пока вы не пополните счёт.
+              </p>
+              <Link href="/billing">
+                <Button size="sm">Пополнить баланс</Button>
+              </Link>
+            </div>
+          ) : null}
+
           {project.data ? (
             <Composer
               companyId={project.data.company_id}
               projectId={projectId}
               disabled={isWorking}
+              initialValue={draft}
               onSend={sendMessage}
               onError={(message) => toast.error(message)}
             />

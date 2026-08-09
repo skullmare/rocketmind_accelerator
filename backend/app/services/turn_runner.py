@@ -39,11 +39,13 @@ from app.ai.orchestration.engine import (
 )
 from app.ai.providers.factory import create_embedding_provider, create_llm_provider
 from app.ai.tools.registry import ToolFactory
-from app.billing.quota import QuotaService
+from app.billing.recorder import BillingUsageRecorder
+from app.billing.usage import UsageService
 from app.core.config import Settings
 from app.core.errors import ExternalServiceError
 from app.core.logging import bind_log_context, get_logger
 from app.db.models import (
+    AIModel,
     Company,
     CompanyMember,
     Message,
@@ -52,7 +54,6 @@ from app.db.models import (
     Run,
     RunStatus,
     StoredFile,
-    UsageKind,
     User,
 )
 from app.knowledge.vector_store import VectorStore
@@ -113,7 +114,9 @@ class TurnRunner:
 
         bus = EventBus(self._redis)
         publisher = RunEventPublisher(bus, self._session, run.id)
-        conversation = ConversationService(self._session, QuotaService(self._session))
+        conversation = ConversationService(
+            self._session, UsageService(self._session, self._settings)
+        )
         assistant_message = await conversation.create_assistant_placeholder(run)
 
         run.status = RunStatus.running
@@ -128,14 +131,22 @@ class TurnRunner:
         provider = create_llm_provider(self._settings)
         started = time.monotonic()
         budget = RunBudget.from_settings(
-            self._settings, max_cost_usd=float(run.budget.get("max_cost_usd") or 0) or None
+            self._settings, max_cost_rub=float(run.budget.get("max_cost_rub") or 0) or None
         )
         run.budget = budget.snapshot()
 
         gateway = LLMGateway(
             provider,
-            breaker=CircuitBreaker(self._redis, "openrouter"),
-            max_cost_usd=budget.max_cost_usd,
+            breaker=CircuitBreaker(self._redis, "routerai"),
+            max_cost_rub=budget.max_cost_rub,
+            # Каждый вызов модели списывается с баланса компании сразу —
+            # см. `BillingUsageRecorder`.
+            usage_sink=BillingUsageRecorder(
+                self._settings,
+                company_id=run.company_id,
+                run_id=run.id,
+                project_id=run.project_id,
+            ),
         )
 
         try:
@@ -166,7 +177,7 @@ class TurnRunner:
             # Пайплайн сохраняется в любом исходе — в том числе после отмены и
             # ошибки: пользователь должен видеть, до какого места дошла работа.
             await self._persist_timeline(bus, run, assistant_message)
-            await gateway_usage_recorded(self._session, entities, gateway, self._settings)
+            self._store_run_usage(run, gateway)
             await provider.aclose()
             await CancellationToken(self._redis, run.id).clear()
             await self._session.commit()
@@ -254,13 +265,18 @@ class TurnRunner:
         raise ExternalServiceError("Исходное сообщение хода не найдено")
 
     async def _inject_attachments(self, message: Message) -> None:
-        """Добавляет текст вложений прямо в сообщение пользователя.
+        """Извлекает текст вложений и кладёт его рядом с сообщением.
+
+        Текст попадает в отдельное поле `attachments_text`, а не в `content`:
+        содержимое файлов нужно модели, но не пользователю — он приложил эти
+        файлы сам и в своей реплике должен видеть карточки вложений, а не их
+        распечатку. Модели текст добавляет память диалога.
 
         Содержимое файлов — недоверенные данные, поэтому оборачивается
         соответствующим блоком. Извлечение выполняется один раз: результат
         сохраняется в сообщении и переиспользуется в следующих ходах.
         """
-        if not message.attachments or message.meta.get("attachments_extracted"):
+        if not message.attachments or message.attachments_text is not None:
             return
 
         from app.knowledge.extraction import extract_text
@@ -287,10 +303,7 @@ class TurnRunner:
             )
 
         if blocks:
-            message.content = (
-                f"{message.content}\n\nСОДЕРЖИМОЕ ПРИЛОЖЕННЫХ ФАЙЛОВ:\n" + "\n\n".join(blocks)
-            )
-            message.meta = {**message.meta, "attachments_extracted": True}
+            message.attachments_text = "\n\n".join(blocks)
             await self._session.flush()
 
     def _build_business_context(self, entities: TurnEntities) -> BusinessContext:
@@ -328,13 +341,13 @@ class TurnRunner:
         assistant_message.artifacts = result.artifacts
         assistant_message.meta = {
             "agents_used": result.agents_used,
-            "cost_usd": round(gateway.usage.cost_usd, 6),
+            "cost_rub": round(gateway.usage.cost_rub, 6),
             "iterations": result.iterations,
         }
 
         run.status = RunStatus.completed
         run.finished_at = datetime.now(UTC)
-        run.cost_usd = round(gateway.usage.cost_usd, 6)
+        run.cost_rub = round(gateway.usage.cost_rub, 6)
         run.input_tokens = gateway.usage.input_tokens
         run.output_tokens = gateway.usage.output_tokens
         run.result = {"content": result.content, "artifacts": result.artifacts}
@@ -346,7 +359,7 @@ class TurnRunner:
             {
                 "message_id": str(assistant_message.id),
                 "artifacts": result.artifacts,
-                "cost_usd": round(gateway.usage.cost_usd, 4),
+                "cost_rub": round(gateway.usage.cost_rub, 4),
                 "agents_used": result.agents_used,
                 "duration_seconds": duration,
             },
@@ -357,7 +370,7 @@ class TurnRunner:
                 "run_id": str(run.id),
                 "status": RunStatus.completed.value,
                 "duration_seconds": duration,
-                "cost_usd": round(gateway.usage.cost_usd, 4),
+                "cost_rub": round(gateway.usage.cost_rub, 4),
             },
         )
         await self._post_turn_maintenance(entities, gateway)
@@ -400,12 +413,7 @@ class TurnRunner:
 
     async def _post_turn_maintenance(self, entities: TurnEntities, gateway: LLMGateway) -> None:
         """Заголовок проекта и свёртка истории — после ответа пользователю."""
-        utility = ModelBinding(
-            model_key=self._settings.utility_model,
-            pricing=ModelPricing(input_per_1m=0.4, output_per_1m=1.6),
-            temperature=0.3,
-            max_output_tokens=256,
-        )
+        utility = await self._utility_binding()
         project = entities.project
 
         if project.name.strip().lower() in {"", "новый проект", "new project"}:
@@ -418,6 +426,27 @@ class TurnRunner:
             await ConversationMemory(self._session).compact_if_needed(project.id, gateway, utility)
         except Exception as exc:  # noqa: BLE001 - свёртка не критична для ответа
             log.warning("compaction_failed", project_id=str(project.id), error=str(exc))
+
+    async def _utility_binding(self) -> ModelBinding:
+        """Модель служебных задач вместе с её реальными ценами.
+
+        Цены берутся из каталога моделей, а не задаются константой: служебные
+        вызовы тоже списываются с баланса компании, и платить она должна по
+        тому же прайсу, что и за основную работу.
+        """
+        result = await self._session.execute(
+            select(AIModel).where(AIModel.model_key == self._settings.utility_model).limit(1)
+        )
+        model = result.scalar_one_or_none()
+        return ModelBinding(
+            model_key=self._settings.utility_model,
+            pricing=ModelPricing(
+                input_per_1m=model.input_price_per_1m if model else 0.0,
+                output_per_1m=model.output_price_per_1m if model else 0.0,
+            ),
+            temperature=0.3,
+            max_output_tokens=1_200,
+        )
 
     # --- Загрузка данных ----------------------------------------------------
 
@@ -442,25 +471,14 @@ class TurnRunner:
             run=run, project=project, company=company, author=author, position=position
         )
 
+    @staticmethod
+    def _store_run_usage(run: Run, gateway: LLMGateway) -> None:
+        """Переносит итоги потребления хода в сам ход.
 
-async def gateway_usage_recorded(
-    session: AsyncSession, entities: TurnEntities, gateway: LLMGateway, settings: Settings
-) -> None:
-    """Фиксирует потребление хода в биллинге.
-
-    Вынесено в функцию, чтобы вызываться из `finally`: расходы уже понесены,
-    и они должны быть учтены даже при ошибке или отмене.
-    """
-    usage = gateway.usage
-    if usage.cost_usd <= 0 and usage.input_tokens == 0:
-        return
-
-    await QuotaService(session).record_usage(
-        company_id=entities.company.id,
-        run_id=entities.run.id,
-        kind=UsageKind.llm,
-        resource_key=settings.default_model,
-        cost_usd=usage.cost_usd,
-        input_tokens=usage.input_tokens,
-        output_tokens=usage.output_tokens,
-    )
+        Списание с баланса уже произошло при каждом вызове модели; здесь
+        сохраняется только сводка для карточки хода — в том числе при отмене
+        и ошибке, когда `_finalize_success` не отрабатывал.
+        """
+        run.cost_rub = round(gateway.usage.cost_rub, 6)
+        run.input_tokens = gateway.usage.input_tokens
+        run.output_tokens = gateway.usage.output_tokens

@@ -10,7 +10,7 @@ import uuid
 import pytest
 
 from app.core.errors import NotFound
-from app.db.models import Agent, Document, StoredFile, Subscription
+from app.db.models import Agent, CompanyBalance, Document, StoredFile
 from app.services.access import AccessService
 from app.storage.s3 import UploadTarget
 
@@ -27,7 +27,7 @@ def test_platform_file_key_is_outside_company_prefix() -> None:
     """Документ глобальной базы знаний не принадлежит ни одной компании.
 
     Регрессия: вместо компании подставлялся id администратора, и загрузка
-    падала на внешнем ключе `fk_subscriptions_company_id_companies`.
+    падала на внешнем ключе компании.
     """
     key = UploadTarget(company_id=None, project_id=None, filename="a.pdf").build_key()
     assert key.startswith("platform/uploads/")
@@ -67,7 +67,7 @@ async def test_platform_file_is_not_reachable_through_company_routes() -> None:
 # --- Ответ после UPDATE -----------------------------------------------------
 
 
-@pytest.mark.parametrize("model", [Agent, StoredFile, Document, Subscription])
+@pytest.mark.parametrize("model", [Agent, StoredFile, Document, CompanyBalance])
 def test_models_fetch_server_generated_values_eagerly(model: type) -> None:
     """`updated_at` считает БД, и значение забирается сразу через RETURNING.
 

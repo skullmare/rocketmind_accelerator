@@ -1,40 +1,62 @@
-"""DTO административной панели: агенты, инструменты, модели, знания."""
+"""DTO административной панели: агенты, инструменты, модели, знания, доступ."""
 
 from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.db.models.enums import AgentCategory
+from app.schemas.billing import PersonalBalanceEntryOut
 from app.schemas.common import APIModel
 
 # --- Модели -----------------------------------------------------------------
 
 
-class AIModelIn(BaseModel):
-    provider: str = Field(default="openrouter", max_length=64)
+class AIModelImportIn(BaseModel):
+    """Подключение модели из каталога RouterAI.
+
+    Ничего, кроме идентификатора, вводить не нужно: название, цены, размер
+    контекста и поддержку инструментов система читает из каталога провайдера.
+    Так прайс в системе всегда совпадает с прайсом, по которому выставляется
+    счёт, а администратор не может ошибиться на порядок в цене.
+    """
+
     model_key: str = Field(min_length=1, max_length=200)
-    display_name: str = Field(min_length=1, max_length=200)
-    description: str | None = None
-    input_price_per_1m: float = Field(default=0.0, ge=0)
-    output_price_per_1m: float = Field(default=0.0, ge=0)
-    context_window: int = Field(default=128_000, gt=0)
-    max_output_tokens: int = Field(default=8192, gt=0)
-    supports_tools: bool = True
-    supports_json_mode: bool = True
-    is_active: bool = True
-    is_default: bool = False
+
+
+class CatalogModelOut(BaseModel):
+    """Модель каталога RouterAI, пригодная для агентов."""
+
+    model_key: str
+    display_name: str
+    description: str
+    input_price_per_1m: float
+    output_price_per_1m: float
+    context_window: int
+    max_output_tokens: int
+    supports_tools: bool
+    supports_json_mode: bool
+    #: Уже подключена к платформе и доступна для назначения агентам.
+    is_connected: bool = False
+
+
+class SyncResultOut(BaseModel):
+    """Итог синхронизации каталога."""
+
+    updated: int
+    message: str
 
 
 class AIModelUpdateIn(BaseModel):
-    """Частичное обновление модели.
+    """Частичное обновление подключённой модели.
 
-    Отдельная схема нужна, потому что `AIModelIn` требует `model_key` и
-    `display_name`: обновление одного флага (например, «сделать моделью по
-    умолчанию») с ней возвращало бы 422.
+    Через каталог приходят название и цены, а здесь администратор меняет то,
+    что относится к использованию модели на платформе: активность и признак
+    модели по умолчанию.
     """
 
     display_name: str | None = Field(default=None, max_length=200)
@@ -76,7 +98,7 @@ class ToolIn(BaseModel):
     is_active: bool = True
     timeout_seconds: int = Field(default=60, ge=1, le=600)
     max_calls_per_run: int = Field(default=10, ge=1, le=100)
-    cost_per_call_usd: float = Field(default=0.0, ge=0)
+    cost_per_call_rub: float = Field(default=0.0, ge=0)
 
 
 class ToolUpdateIn(BaseModel):
@@ -86,7 +108,7 @@ class ToolUpdateIn(BaseModel):
     is_active: bool | None = None
     timeout_seconds: int | None = Field(default=None, ge=1, le=600)
     max_calls_per_run: int | None = Field(default=None, ge=1, le=100)
-    cost_per_call_usd: float | None = Field(default=None, ge=0)
+    cost_per_call_rub: float | None = Field(default=None, ge=0)
 
 
 class ToolOut(APIModel):
@@ -99,7 +121,7 @@ class ToolOut(APIModel):
     is_active: bool
     timeout_seconds: int
     max_calls_per_run: int
-    cost_per_call_usd: float
+    cost_per_call_rub: float
 
 
 # --- Агенты -----------------------------------------------------------------
@@ -113,8 +135,8 @@ class AgentIn(BaseModel):
     system_prompt: str = Field(min_length=10, max_length=40_000)
     capabilities: list[str] = Field(default_factory=list, max_length=20)
     output_contract: dict[str, Any] = Field(default_factory=dict)
-    avatar_url: str | None = Field(default=None, max_length=1024)
-    avatar_thinking_url: str | None = Field(default=None, max_length=1024)
+    # Аватарок здесь нет: их загружают отдельным маршрутом
+    # `POST /admin/agents/{id}/avatar/{variant}`, а не строкой с адресом.
     accent_color: str | None = Field(default=None, max_length=16)
     model_id: uuid.UUID | None = None
     temperature: float = Field(default=0.4, ge=0, le=2)
@@ -138,8 +160,6 @@ class AgentUpdateIn(BaseModel):
     system_prompt: str | None = Field(default=None, max_length=40_000)
     capabilities: list[str] | None = Field(default=None, max_length=20)
     output_contract: dict[str, Any] | None = None
-    avatar_url: str | None = Field(default=None, max_length=1024)
-    avatar_thinking_url: str | None = Field(default=None, max_length=1024)
     accent_color: str | None = Field(default=None, max_length=16)
     model_id: uuid.UUID | None = None
     temperature: float | None = Field(default=None, ge=0, le=2)
@@ -244,6 +264,25 @@ class KnowledgeBaseOut(APIModel):
     created_at: datetime
 
 
+class DocumentFromFileIn(BaseModel):
+    """Подключение к базе знаний уже загруженного файла."""
+
+    file_id: uuid.UUID
+    title: str | None = Field(default=None, max_length=500)
+
+
+class StoredFileOut(BaseModel):
+    """Файл из хранилища, доступный для переиспользования."""
+
+    id: uuid.UUID
+    filename: str
+    content_type: str
+    size_bytes: int
+    created_at: datetime
+    #: Уже подключён к этой базе знаний.
+    is_attached: bool = False
+
+
 class DocumentOut(APIModel):
     id: uuid.UUID
     knowledge_base_id: uuid.UUID
@@ -254,6 +293,121 @@ class DocumentOut(APIModel):
     chunk_count: int
     token_count: int
     created_at: datetime
+
+
+# --- Роли и права -----------------------------------------------------------
+
+
+class PermissionOut(BaseModel):
+    """Право доступа вместе с подписью для интерфейса.
+
+    Список приходит с сервера, а не дублируется во фронтенде: подписи и
+    набор прав должны совпадать с тем, что реально проверяется на API.
+    """
+
+    key: str
+    label: str
+    description: str
+
+
+class RoleIn(BaseModel):
+    """Новая роль. Идентификатор строится из названия — его не вводят."""
+
+    name: str = Field(min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=500)
+    permissions: list[str] = Field(default_factory=list, max_length=50)
+
+
+class RoleUpdateIn(BaseModel):
+    """Изменение роли. Ключ неизменяем: на него могут ссылаться настройки."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=500)
+    permissions: list[str] | None = Field(default=None, max_length=50)
+
+
+class RoleOut(APIModel):
+    id: uuid.UUID
+    key: str
+    name: str
+    description: str | None = None
+    permissions: list[str]
+    #: Системная роль: полный набор прав, изменение и удаление запрещены.
+    is_system: bool
+    #: Сколько пользователей держат роль — чтобы удаление не было вслепую.
+    user_count: int = 0
+    created_at: datetime
+
+
+class RoleRefOut(APIModel):
+    """Короткая ссылка на роль в карточке пользователя."""
+
+    id: uuid.UUID
+    key: str
+    name: str
+    is_system: bool
+
+
+# --- Пользователи -----------------------------------------------------------
+
+
+class AdminUserOut(APIModel):
+    """Пользователь в административном списке."""
+
+    id: uuid.UUID
+    email: str
+    full_name: str | None = None
+    is_active: bool
+    #: Держит системную роль — полный доступ к администрированию.
+    is_platform_admin: bool
+    roles: list[RoleRefOut] = Field(default_factory=list)
+    #: Остаток личного баланса в рублях.
+    balance_rub: float = 0.0
+    last_login_at: datetime | None = None
+    created_at: datetime
+
+
+class AdminUserPage(BaseModel):
+    items: list[AdminUserOut]
+    total: int
+    has_more: bool
+
+
+class UserRolesIn(BaseModel):
+    """Полный набор ролей пользователя — список заменяется целиком."""
+
+    role_ids: list[uuid.UUID] = Field(default_factory=list, max_length=20)
+
+
+class UserActiveIn(BaseModel):
+    is_active: bool
+
+
+class BalanceTopUpIn(BaseModel):
+    """Ручное пополнение личного баланса пользователя.
+
+    Сумма приходит `Decimal`: деньги нигде в системе не проходят через
+    двоичную дробь, и граница API — не исключение.
+    """
+
+    amount_rub: Decimal = Field(gt=0, le=1_000_000)
+    description: str | None = Field(default=None, max_length=300)
+
+
+class UserBalanceOut(BaseModel):
+    """Личный баланс пользователя и движения по нему.
+
+    Журнал описан тем же DTO, что и в личном кабинете пользователя
+    (`app/schemas/billing.py`): движение по балансу — одна сущность, и
+    двух её описаний в системе быть не должно.
+    """
+
+    user_id: uuid.UUID
+    email: str
+    amount_rub: float
+    entries: list[PersonalBalanceEntryOut]
 
 
 # --- Секреты и статистика ---------------------------------------------------
@@ -298,6 +452,6 @@ class PlatformStatsOut(BaseModel):
     companies: int
     projects: int
     runs_last_30d: int
-    cost_last_30d_usd: float
+    cost_last_30d_rub: float
     active_agents: int
     active_tools: int

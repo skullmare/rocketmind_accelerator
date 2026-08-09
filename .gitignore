@@ -25,6 +25,9 @@ out/
 !.env.development.example
 !.env.production.example
 
+# TLS-сертификаты выпускаются на сервере и в репозиторий не попадают
+infra/nginx/certs/
+
 # Data
 postgres-data/
 redis-data/

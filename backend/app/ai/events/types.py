@@ -77,7 +77,7 @@ class EventType(StrEnum):
 ALLOWED_PAYLOAD_FIELDS: dict[EventType, frozenset[str]] = {
     EventType.run_started: frozenset({"run_id", "title", "project_id"}),
     EventType.run_finished: frozenset(
-        {"run_id", "status", "duration_seconds", "steps_completed", "cost_usd"}
+        {"run_id", "status", "duration_seconds", "steps_completed", "cost_rub"}
     ),
     EventType.run_failed: frozenset({"run_id", "reason", "stage"}),
     EventType.run_cancelled: frozenset({"run_id", "reason"}),
@@ -87,7 +87,7 @@ ALLOWED_PAYLOAD_FIELDS: dict[EventType, frozenset[str]] = {
     # Полный текст ответа сюда не кладём: клиент уже собрал его из дельт,
     # а обрезка длинного документа до лимита события исказила бы результат.
     EventType.message_completed: frozenset(
-        {"message_id", "artifacts", "cost_usd", "agents_used", "duration_seconds"}
+        {"message_id", "artifacts", "cost_rub", "agents_used", "duration_seconds"}
     ),
     EventType.delegation_started: frozenset(
         {"step_key", "agent_key", "agent_name", "objective", "avatar_url"}

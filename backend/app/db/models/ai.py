@@ -40,7 +40,7 @@ class AIModel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         UniqueConstraint("provider", "model_key", name="uq_ai_models_provider_model_key"),
     )
 
-    provider: Mapped[str] = mapped_column(String(64), default="openrouter", nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), default="routerai", nullable=False)
     model_key: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
     display_name: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
@@ -75,7 +75,7 @@ class Tool(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     timeout_seconds: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
     max_calls_per_run: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
     # Оценка стоимости одного вызова — учитывается в бюджете запуска.
-    cost_per_call_usd: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    cost_per_call_rub: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
 
 
 class Agent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -94,8 +94,19 @@ class Agent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         String(64), default=AgentCategory.strategy, nullable=False
     )
 
+    # Две картинки агента: анфас (обычное состояние) и «думающая» — её
+    # интерфейс показывает, пока агент работает над задачей.
     avatar_url: Mapped[str | None] = mapped_column(String(1024))
     avatar_thinking_url: Mapped[str | None] = mapped_column(String(1024))
+    # Загруженные через админ-панель файлы аватарок. Ссылки выше при загрузке
+    # указывают на маршрут выдачи изображения; администратор может вместо
+    # загрузки вписать и внешний адрес — тогда файла нет, а ссылка есть.
+    avatar_file_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("files.id", ondelete="SET NULL")
+    )
+    avatar_thinking_file_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("files.id", ondelete="SET NULL")
+    )
     accent_color: Mapped[str | None] = mapped_column(String(16))
 
     system_prompt: Mapped[str] = mapped_column(Text, nullable=False)

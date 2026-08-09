@@ -12,14 +12,16 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Loader2, Save, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { Check, ImagePlus, Loader2, Plus, Save, Trash2, X } from "lucide-react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { AgentAvatar } from "@/components/ui/agent-avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input, Label, Textarea } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import type { AdminAgent } from "@/lib/types";
@@ -39,10 +41,31 @@ type AgentDraft = Partial<
   >
 >;
 
+/** Категории агентов — совпадают с `AgentCategory` на backend. */
+const CATEGORIES = [
+  { value: "strategy", label: "Стратегия" },
+  { value: "research", label: "Исследования" },
+  { value: "marketing", label: "Маркетинг" },
+  { value: "product", label: "Продукт" },
+  { value: "finance", label: "Финансы" },
+  { value: "operations", label: "Операции" },
+  { value: "reporting", label: "Отчётность" },
+] as const;
+
+const EMPTY_NEW_AGENT = {
+  key: "",
+  name: "",
+  description: "",
+  category: "strategy",
+  system_prompt: "",
+  model_id: "",
+};
+
 export default function AdminAgentsPage() {
   const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState<AgentDraft>({});
+  const [newAgent, setNewAgent] = useState<typeof EMPTY_NEW_AGENT | null>(null);
 
   const agents = useQuery({ queryKey: ["admin-agents"], queryFn: api.admin.agents });
   const tools = useQuery({ queryKey: ["admin-tools"], queryFn: api.admin.tools });
@@ -58,6 +81,29 @@ export default function AdminAgentsPage() {
     mutationFn: () => api.admin.updateAgent(selectedId!, draft),
     onSuccess: () => {
       toast.success("Настройки агента сохранены");
+      setDraft({});
+      void refreshAgents();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
+  // Агенты — данные, а не код: новый агент появляется записью в БД и сразу
+  // попадает в каталог возможностей Alex, без деплоя.
+  const create = useMutation({
+    mutationFn: () =>
+      api.admin.createAgent({
+        key: newAgent!.key.trim(),
+        name: newAgent!.name.trim(),
+        description: newAgent!.description.trim(),
+        category: newAgent!.category,
+        system_prompt: newAgent!.system_prompt.trim(),
+        // Пустое значение означает «модель по умолчанию».
+        model_id: newAgent!.model_id || null,
+      }),
+    onSuccess: (agent) => {
+      toast.success(`Агент «${agent.name}» создан и доступен Alex`);
+      setNewAgent(null);
+      setSelectedId(agent.id);
       setDraft({});
       void refreshAgents();
     },
@@ -105,7 +151,22 @@ export default function AdminAgentsPage() {
     <div className="grid gap-6 lg:grid-cols-[300px_1fr]">
       {/* Список агентов */}
       <div className="space-y-2">
-        <p className="text-sm font-medium">Агенты ({agents.data?.length ?? 0})</p>
+        <div className="flex items-center justify-between">
+          <p className="font-mono text-12 uppercase tracking-[0.08em] text-muted-foreground">
+            Агенты ({agents.data?.length ?? 0})
+          </p>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              setNewAgent(newAgent ? null : { ...EMPTY_NEW_AGENT });
+              setSelectedId(null);
+            }}
+          >
+            {newAgent ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+            {newAgent ? "Отмена" : "Новый"}
+          </Button>
+        </div>
 
         <div className="max-h-[70vh] space-y-1 overflow-y-auto pr-1">
           {agents.data?.map((agent) => (
@@ -114,21 +175,30 @@ export default function AdminAgentsPage() {
               type="button"
               onClick={() => {
                 setSelectedId(agent.id);
+                setNewAgent(null);
                 setDraft({});
               }}
               className={cn(
-                "w-full rounded-lg border px-3 py-2 text-left text-sm transition-colors",
+                "w-full rounded-sm border px-3 py-2 text-left text-14 transition-colors duration-fast ease-standard",
                 agent.id === selectedId
-                  ? "border-brand bg-brand-50 dark:bg-brand-900/20"
-                  : "border-ink-200 hover:bg-ink-50 dark:border-ink-800 dark:hover:bg-ink-900",
+                  ? "border-ring bg-yellow-900"
+                  : "border-border hover:border-rm-gray-4 hover:bg-rm-gray-1",
               )}
             >
               <span className="flex items-center gap-2">
                 <span className="truncate font-medium">{agent.name}</span>
-                {agent.is_system ? <Badge variant="brand">Alex</Badge> : null}
-                {!agent.is_active ? <Badge variant="neutral">выкл</Badge> : null}
+                {agent.is_system ? (
+                  <Badge variant="yellow-subtle" size="sm">
+                    Alex
+                  </Badge>
+                ) : null}
+                {!agent.is_active ? (
+                  <Badge variant="neutral" size="sm">
+                    выкл
+                  </Badge>
+                ) : null}
               </span>
-              <span className="mt-0.5 block truncate font-mono text-xs text-ink-400">
+              <span className="mt-0.5 block truncate font-caption text-12 text-muted-foreground">
                 {agent.key}
               </span>
             </button>
@@ -139,25 +209,36 @@ export default function AdminAgentsPage() {
       {/* Редактор */}
       <Card>
         <CardContent>
-          {!selected ? (
-            <p className="py-16 text-center text-sm text-ink-500">
-              Выберите агента слева, чтобы изменить его настройки.
+          {newAgent ? (
+            <NewAgentForm
+              value={newAgent}
+              models={(models.data ?? []).map((model) => ({
+                id: model.id,
+                label: model.display_name + (model.is_default ? " (по умолчанию)" : ""),
+              }))}
+              pending={create.isPending}
+              onChange={setNewAgent}
+              onSubmit={() => create.mutate()}
+            />
+          ) : !selected ? (
+            <p className="py-16 text-center text-14 text-muted-foreground">
+              Выберите агента слева, чтобы изменить его настройки, или создайте нового.
             </p>
           ) : (
             <div className="space-y-5">
               <div className="flex items-start justify-between gap-4">
                 <div className="min-w-0">
-                  <h2 className="text-lg font-semibold">{selected.name}</h2>
-                  <p className="font-mono text-xs text-ink-400">{selected.key}</p>
-                  <p className="mt-1 text-xs text-ink-500">
+                  <h2 className="h5 text-foreground">{selected.name}</h2>
+                  <p className="font-caption text-12 text-muted-foreground">{selected.key}</p>
+                  <p className="mt-1 text-12 text-muted-foreground">
                     Модель: {modelName(selected.model_id)}
                   </p>
                 </div>
                 {selected.is_system ? (
-                  <Badge variant="brand">Системный агент — удаление запрещено</Badge>
+                  <Badge variant="yellow-subtle">Системный агент — удаление запрещено</Badge>
                 ) : (
                   <Button
-                    variant="danger"
+                    variant="destructive"
                     size="sm"
                     onClick={() => remove.mutate(selected.id)}
                     disabled={remove.isPending}
@@ -177,6 +258,8 @@ export default function AdminAgentsPage() {
                 />
               </div>
 
+              <AvatarEditor agent={selected} onChanged={() => void refreshAgents()} />
+
               <div>
                 <Label htmlFor="agent-description">
                   Описание — его читает Alex, когда выбирает исполнителя
@@ -194,7 +277,7 @@ export default function AdminAgentsPage() {
                 <Textarea
                   id="agent-prompt"
                   rows={12}
-                  className="font-mono text-[13px]"
+                  className="font-caption text-14"
                   value={draft.system_prompt ?? selected.system_prompt}
                   onChange={(event) => setDraft({ ...draft, system_prompt: event.target.value })}
                 />
@@ -203,22 +286,21 @@ export default function AdminAgentsPage() {
               <div className="grid gap-4 sm:grid-cols-3">
                 <div>
                   <Label htmlFor="agent-model">Модель</Label>
-                  <select
+                  <Select
                     id="agent-model"
                     value={draft.model_id ?? selected.model_id ?? ""}
-                    onChange={(event) =>
-                      setDraft({ ...draft, model_id: event.target.value || null })
+                    onValueChange={(modelId) =>
+                      setDraft({ ...draft, model_id: modelId || null })
                     }
-                    className="h-10 w-full rounded-lg border border-ink-200 bg-white px-3 text-sm dark:border-ink-700 dark:bg-ink-900"
-                  >
-                    <option value="">Модель по умолчанию</option>
-                    {models.data?.map((model) => (
-                      <option key={model.id} value={model.id}>
-                        {model.display_name}
-                        {model.is_default ? " (по умолчанию)" : ""}
-                      </option>
-                    ))}
-                  </select>
+                    emptyOption="Модель по умолчанию"
+                    placeholder="Модель по умолчанию"
+                    options={(models.data ?? []).map((model) => ({
+                      value: model.id,
+                      label: model.is_default
+                        ? `${model.display_name} (по умолчанию)`
+                        : model.display_name,
+                    }))}
+                  />
                 </div>
 
                 <div>
@@ -278,7 +360,7 @@ export default function AdminAgentsPage() {
                 onToggle={(ids) => toggleKnowledge.mutate(ids)}
               />
 
-              <div className="flex items-center gap-3 border-t border-ink-100 pt-4 dark:border-ink-800">
+              <div className="flex items-center gap-3 border-t border-border pt-4">
                 <Button onClick={() => save.mutate()} disabled={!hasChanges || save.isPending}>
                   {save.isPending ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -289,7 +371,7 @@ export default function AdminAgentsPage() {
                 </Button>
                 {hasChanges ? (
                   <>
-                    <span className="text-xs text-ink-500">Есть несохранённые изменения</span>
+                    <span className="text-12 text-muted-foreground">Есть несохранённые изменения</span>
                     <Button variant="ghost" size="sm" onClick={() => setDraft({})}>
                       Отменить
                     </Button>
@@ -303,6 +385,280 @@ export default function AdminAgentsPage() {
     </div>
   );
 }
+
+/**
+ * Аватарки агента: анфас и «думающая».
+ *
+ * Две картинки, а не одна: пока агент работает, интерфейс показывает вторую —
+ * это единственный индикатор активности, который занимает площадь на экране.
+ * Если «думающая» не загружена, показывается обычная, поэтому обязательной
+ * является только первая.
+ */
+function AvatarEditor({ agent, onChanged }: { agent: AdminAgent; onChanged: () => void }) {
+  return (
+    <div>
+      <Label className="mb-1.5">Аватарки</Label>
+      <div className="flex flex-wrap gap-6">
+        <AvatarSlot
+          agent={agent}
+          variant="default"
+          title="Анфас"
+          hint="Обычное состояние"
+          url={agent.avatar_url}
+          onChanged={onChanged}
+        />
+        <AvatarSlot
+          agent={agent}
+          variant="thinking"
+          title="За работой"
+          hint="Пока агент думает"
+          url={agent.avatar_thinking_url}
+          onChanged={onChanged}
+        />
+      </div>
+      <p className="mt-1.5 text-12 text-muted-foreground">
+        PNG, JPEG или WebP до 2 МБ. Квадратное изображение: аватар круглый и
+        обрезается по центру. Без картинки показываются инициалы.
+      </p>
+    </div>
+  );
+}
+
+function AvatarSlot({
+  agent,
+  variant,
+  title,
+  hint,
+  url,
+  onChanged,
+}: {
+  agent: AdminAgent;
+  variant: "default" | "thinking";
+  title: string;
+  hint: string;
+  url: string | null;
+  onChanged: () => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const upload = useMutation({
+    mutationFn: (file: File) => api.admin.setAgentAvatar(agent.id, variant, file),
+    onSuccess: () => {
+      toast.success(`Аватарка «${title.toLowerCase()}» обновлена`);
+      onChanged();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
+  const clear = useMutation({
+    mutationFn: () => api.admin.clearAgentAvatar(agent.id, variant),
+    onSuccess: () => {
+      toast.success("Аватарка снята");
+      onChanged();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
+  return (
+    <div className="flex items-center gap-3">
+      <AgentAvatar
+        name={agent.name}
+        avatarUrl={url}
+        thinkingUrl={null}
+        size="lg"
+        accentColor={agent.accent_color}
+      />
+      <div>
+        <p className="text-14 text-foreground">{title}</p>
+        <p className="text-12 text-muted-foreground">{hint}</p>
+        <div className="mt-1.5 flex items-center gap-2">
+          <input
+            ref={inputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) upload.mutate(file);
+              event.target.value = "";
+            }}
+          />
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={upload.isPending || clear.isPending}
+            onClick={() => inputRef.current?.click()}
+          >
+            {upload.isPending ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <ImagePlus className="h-3 w-3" />
+            )}
+            {url ? "Заменить" : "Загрузить"}
+          </Button>
+          {url ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={upload.isPending || clear.isPending}
+              onClick={() => clear.mutate()}
+            >
+              Снять
+            </Button>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Форма нового агента.
+ *
+ * Полей ровно столько, сколько нужно, чтобы агент заработал: ключ, имя,
+ * описание (по нему Alex выбирает исполнителя), категория, системный промпт и
+ * модель. Остальное — инструменты, базы знаний, температуру, лимиты —
+ * настраивают уже у созданного агента, разумных значений по умолчанию для
+ * старта достаточно.
+ */
+function NewAgentForm({
+  value,
+  models,
+  pending,
+  onChange,
+  onSubmit,
+}: {
+  value: {
+    key: string;
+    name: string;
+    description: string;
+    category: string;
+    system_prompt: string;
+    model_id: string;
+  };
+  models: { id: string; label: string }[];
+  pending: boolean;
+  onChange: (value: NewAgentFormValue) => void;
+  onSubmit: () => void;
+}) {
+  const keyIsValid = /^[a-z0-9_]+$/.test(value.key);
+  const canSubmit =
+    keyIsValid &&
+    value.name.trim().length > 0 &&
+    value.description.trim().length > 0 &&
+    value.system_prompt.trim().length >= 10;
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h2 className="h5 text-foreground">Новый агент</h2>
+        <p className="mt-1 text-12 text-muted-foreground">
+          Агент — это данные, а не код: после сохранения он сразу попадает
+          в каталог возможностей Alex и может получать задачи.
+        </p>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div>
+          <Label htmlFor="new-agent-key">Ключ</Label>
+          <Input
+            id="new-agent-key"
+            placeholder="unit_economics"
+            value={value.key}
+            aria-invalid={value.key.length > 0 && !keyIsValid}
+            onChange={(event) =>
+              onChange({ ...value, key: event.target.value.trim().toLowerCase() })
+            }
+          />
+          <p className="mt-1.5 text-12 text-muted-foreground">
+            Латиница, цифры и подчёркивание. Менять его потом нельзя: на ключ
+            ссылаются история ходов и записи расходов.
+          </p>
+        </div>
+
+        <div>
+          <Label htmlFor="new-agent-category">Категория</Label>
+          <Select
+            id="new-agent-category"
+            value={value.category}
+            onValueChange={(category) => onChange({ ...value, category })}
+            options={CATEGORIES.map((category) => ({ ...category }))}
+          />
+        </div>
+      </div>
+
+      <div>
+        <Label htmlFor="new-agent-name">Название</Label>
+        <Input
+          id="new-agent-name"
+          placeholder="Аналитик юнит-экономики"
+          value={value.name}
+          onChange={(event) => onChange({ ...value, name: event.target.value })}
+        />
+      </div>
+
+      <div>
+        <Label htmlFor="new-agent-description">
+          Описание — его читает Alex, когда выбирает исполнителя
+        </Label>
+        <Textarea
+          id="new-agent-description"
+          rows={2}
+          placeholder="Считает юнит-экономику, LTV, CAC и точку безубыточности по данным компании"
+          value={value.description}
+          onChange={(event) => onChange({ ...value, description: event.target.value })}
+        />
+      </div>
+
+      <div>
+        <Label htmlFor="new-agent-prompt">Системный промпт</Label>
+        <Textarea
+          id="new-agent-prompt"
+          rows={12}
+          className="font-caption text-14"
+          placeholder="Опишите роль агента, порядок работы и формат результата."
+          value={value.system_prompt}
+          onChange={(event) => onChange({ ...value, system_prompt: event.target.value })}
+        />
+      </div>
+
+      <div>
+        <Label htmlFor="new-agent-model">Модель</Label>
+        <Select
+          id="new-agent-model"
+          value={value.model_id}
+          onValueChange={(model_id) => onChange({ ...value, model_id })}
+          emptyOption="Модель по умолчанию"
+          placeholder="Модель по умолчанию"
+          options={models.map((model) => ({ value: model.id, label: model.label }))}
+        />
+      </div>
+
+      <div className="flex items-center gap-3 border-t border-border pt-4">
+        <Button onClick={onSubmit} disabled={!canSubmit || pending}>
+          {pending ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <Plus className="h-4 w-4" />
+          )}
+          Создать агента
+        </Button>
+        <span className="text-12 text-muted-foreground">
+          Инструменты и базы знаний подключаются после создания.
+        </span>
+      </div>
+    </div>
+  );
+}
+
+type NewAgentFormValue = {
+  key: string;
+  name: string;
+  description: string;
+  category: string;
+  system_prompt: string;
+  model_id: string;
+};
 
 /** Набор переключаемых связей агента с отображением текущего состояния. */
 function ToggleGroup({
@@ -326,14 +682,16 @@ function ToggleGroup({
     <div>
       <div className="mb-1.5 flex items-center gap-2">
         <Label className="mb-0">{title}</Label>
-        <span className="text-xs text-ink-400">
+        <span className="text-12 text-muted-foreground">
           подключено: {selectedIds.length} из {items.length}
         </span>
-        {pending ? <Loader2 className="h-3 w-3 animate-spin text-brand-600" /> : null}
+        {pending ? (
+          <Loader2 className="h-3 w-3 animate-spin text-yellow-fg-subtle" />
+        ) : null}
       </div>
 
       {items.length === 0 ? (
-        <p className="text-sm text-ink-500">Пока нечего подключать.</p>
+        <p className="text-14 text-muted-foreground">Пока нечего подключать.</p>
       ) : (
         <div className="flex flex-wrap gap-2">
           {items.map((item) => {
@@ -351,23 +709,23 @@ function ToggleGroup({
                   )
                 }
                 className={cn(
-                  "flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm transition-colors disabled:opacity-50",
+                  "flex items-center gap-2 rounded-sm border px-3 py-1.5 text-14 transition-colors duration-fast ease-standard disabled:opacity-40",
                   isOn
-                    ? "border-brand bg-brand-50 font-medium dark:bg-brand-900/20"
-                    : "border-ink-200 hover:border-ink-300 dark:border-ink-700",
+                    ? "border-ring bg-yellow-900 font-medium"
+                    : "border-border hover:border-rm-gray-4 hover:bg-rm-gray-1",
                 )}
               >
-                {isOn ? <Check className="h-3.5 w-3.5 text-brand-700" /> : null}
+                {isOn ? <Check className="h-3.5 w-3.5 text-yellow-fg-subtle" /> : null}
                 {item.label}
                 {item.note ? (
-                  <span className="text-xs text-ink-400">{item.note}</span>
+                  <span className="text-12 text-muted-foreground">{item.note}</span>
                 ) : null}
               </button>
             );
           })}
         </div>
       )}
-      <p className="mt-1.5 text-xs text-ink-400">{hint}</p>
+      <p className="mt-1.5 text-12 text-muted-foreground">{hint}</p>
     </div>
   );
 }

@@ -18,10 +18,9 @@ from uuid import UUID
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.billing.quota import QuotaService
 from app.core.config import Settings
 from app.core.logging import get_logger
-from app.db.models import FileScanStatus, StoredFile, User
+from app.db.models import FilePurpose, FileScanStatus, StoredFile, User
 from app.storage.s3 import S3Storage, UploadTarget
 from app.storage.validation import validate_upload
 
@@ -36,12 +35,10 @@ class FileService:
         session: AsyncSession,
         storage: S3Storage,
         settings: Settings,
-        quota: QuotaService,
     ) -> None:
         self._session = session
         self._storage = storage
         self._settings = settings
-        self._quota = quota
 
     async def upload(
         self,
@@ -52,11 +49,15 @@ class FileService:
         data: bytes,
         filename: str,
         content_type: str,
+        purpose: FilePurpose,
     ) -> StoredFile:
         """Проверяет файл, кладёт в хранилище и создаёт запись.
 
         `company_id = None` — загрузка платформы (глобальная база знаний):
-        квоты компаний к ней не применяются, потому что владельца-компании нет.
+        такой файл принадлежит не компании, а самой платформе.
+
+        `purpose` обязателен: по содержимому не отличить документ базы знаний
+        от аватарки агента, а обращаются с ними по-разному.
         """
         validated = validate_upload(
             data=data,
@@ -64,10 +65,8 @@ class FileService:
             declared_content_type=content_type,
             max_size_bytes=self._settings.max_upload_size_bytes,
         )
-        if company_id is not None:
-            await self._quota.assert_can_upload(company_id, validated.size_bytes)
 
-        existing = await self._find_by_checksum(company_id, validated.checksum)
+        existing = await self._find_by_checksum(company_id, validated.checksum, purpose)
         if existing is not None:
             # Тот же файл уже загружен этой компанией — не дублируем в хранилище.
             log.info("file_deduplicated", file_id=str(existing.id))
@@ -96,6 +95,7 @@ class FileService:
             content_type=validated.content_type,
             size_bytes=validated.size_bytes,
             checksum=validated.checksum,
+            purpose=purpose,
             # На MVP антивирусной проверки нет: помечаем как ожидающую,
             # чтобы включение сканера не потребовало миграции данных.
             scan_status=FileScanStatus.pending,
@@ -104,14 +104,25 @@ class FileService:
         await self._session.flush()
         return stored
 
-    async def _find_by_checksum(self, company_id: UUID | None, checksum: str) -> StoredFile | None:
+    async def _find_by_checksum(
+        self, company_id: UUID | None, checksum: str, purpose: FilePurpose
+    ) -> StoredFile | None:
+        """Ищет уже загруженный такой же файл того же назначения.
+
+        Назначение входит в условие намеренно: одна и та же картинка может
+        быть и аватаркой агента, и вложением переписки, но это разные файлы
+        с разной судьбой — переиспользовать запись между назначениями значит
+        смешать их.
+        """
         owner = (
             StoredFile.company_id.is_(None)
             if company_id is None
             else StoredFile.company_id == company_id
         )
         result = await self._session.execute(
-            select(StoredFile).where(owner, StoredFile.checksum == checksum).limit(1)
+            select(StoredFile)
+            .where(owner, StoredFile.checksum == checksum, StoredFile.purpose == purpose)
+            .limit(1)
         )
         return result.scalar_one_or_none()
 
@@ -120,6 +131,10 @@ class FileService:
         return await self._storage.presigned_download_url(
             stored.object_key, filename=stored.filename
         )
+
+    async def read(self, stored: StoredFile) -> bytes:
+        """Содержимое файла. Нужно там, где байты отдаёт сам API, а не ссылка."""
+        return await self._storage.download(stored.object_key)
 
     async def delete(self, stored: StoredFile) -> None:
         """Удаляет файл из хранилища и из БД."""

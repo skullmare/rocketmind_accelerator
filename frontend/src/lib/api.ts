@@ -12,28 +12,59 @@
 
 import type {
   AdminAgent,
+  AdminDocument,
   AdminKnowledgeBase,
   AdminModel,
+  AdminRole,
   AdminTool,
+  AdminUser,
+  AdminUserBalance,
+  AdminUserPage,
   AgentProfile,
   AuditEntry,
+  Balance,
+  BalanceEntry,
+  CatalogModel,
   Company,
+  CompanyDeleted,
   CompanyRole,
   CompanyWithRole,
   Member,
   Message,
+  Payment,
+  Permission,
+  PermissionInfo,
+  PersonalBalance,
   Project,
+  ProjectCreated,
+  ProjectStatus,
   ProjectSummary,
+  ReusableFile,
   Run,
   RunEvent,
   RunStep,
   StoredFile,
-  Usage,
+  TransferResult,
+  UsageBreakdown,
+  UsagePage,
+  UsageSummary,
   User,
 } from "./types";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 const API_PREFIX = "/api/v1";
+
+/**
+ * Абсолютный адрес ресурса, который отдаёт сам API.
+ *
+ * Аватарки агентов лежат в приватном хранилище и выдаются маршрутом API,
+ * поэтому backend присылает путь, а не полный адрес: он не знает, по какому
+ * домену его видит браузер. Внешние ссылки возвращаются как есть.
+ */
+export function resolveAssetUrl(url: string | null | undefined): string | undefined {
+  if (!url) return undefined;
+  return url.startsWith("/") ? `${API_URL}${url}` : url;
+}
 
 export class ApiError extends Error {
   constructor(
@@ -146,7 +177,7 @@ export const api = {
         body: { email, code },
       }),
     me: () => request<User>("/auth/me"),
-    updateProfile: (payload: { full_name?: string; about?: string }) =>
+    updateProfile: (payload: { full_name?: string; about?: string; locale?: string }) =>
       request<User>("/auth/me", { method: "PATCH", body: payload }),
     completeOnboarding: () =>
       request<User>("/auth/me/complete-onboarding", { method: "POST" }),
@@ -179,27 +210,78 @@ export const api = {
       request<{ ok: boolean }>(`/companies/${companyId}/members/${memberId}`, {
         method: "DELETE",
       }),
-    usage: (companyId: string) => request<Usage>(`/companies/${companyId}/usage`),
-    usageByAgent: (companyId: string) =>
-      request<{ agent_key: string; cost_usd: number; tokens: number; calls: number }[]>(
-        `/companies/${companyId}/usage/by-agent`,
+    /** Удаляет компанию; остаток баланса уходит на личный баланс владельца. */
+    remove: (companyId: string) =>
+      request<CompanyDeleted>(`/companies/${companyId}`, { method: "DELETE" }),
+  },
+
+  /**
+   * Биллинг компании: баланс, журнал вызовов моделей и пополнение.
+   * Тарифов нет — расходы ограничивает только баланс.
+   */
+  billing: {
+    balance: (companyId: string) =>
+      request<Balance>(`/companies/${companyId}/billing/balance`),
+    usage: (companyId: string, params: { limit?: number; offset?: number } = {}) => {
+      const query = new URLSearchParams();
+      query.set("limit", String(params.limit ?? 50));
+      query.set("offset", String(params.offset ?? 0));
+      return request<UsagePage>(`/companies/${companyId}/billing/usage?${query}`);
+    },
+    summary: (companyId: string, days = 30) =>
+      request<UsageSummary>(`/companies/${companyId}/billing/summary?days=${days}`),
+    breakdown: (companyId: string, by: "agent" | "model", days = 30) =>
+      request<UsageBreakdown[]>(
+        `/companies/${companyId}/billing/breakdown?by=${by}&days=${days}`,
       ),
+    entries: (companyId: string, limit = 50) =>
+      request<BalanceEntry[]>(`/companies/${companyId}/billing/entries?limit=${limit}`),
+    topUp: (companyId: string, amountRub: number, returnUrl?: string) =>
+      request<Payment>(`/companies/${companyId}/billing/topup`, {
+        method: "POST",
+        body: { amount_rub: amountRub, ...(returnUrl ? { return_url: returnUrl } : {}) },
+      }),
+    payments: (companyId: string) =>
+      request<Payment[]>(`/companies/${companyId}/billing/payments`),
+    /** Личный баланс пользователя: остатки удалённых компаний. */
+    personal: () => request<PersonalBalance>("/billing/personal"),
+    /** Переводит деньги с личного баланса на баланс компании. */
+    transfer: (companyId: string, amountRub: number) =>
+      request<TransferResult>(`/companies/${companyId}/billing/transfer`, {
+        method: "POST",
+        body: { amount_rub: amountRub },
+      }),
+    /** Перечитывает платёж у провайдера — после возврата со страницы оплаты. */
+    refreshPayment: (companyId: string, paymentId: string) =>
+      request<Payment>(`/companies/${companyId}/billing/payments/${paymentId}/refresh`, {
+        method: "POST",
+      }),
   },
 
   projects: {
-    list: (companyId: string) =>
-      request<ProjectSummary[]>(`/companies/${companyId}/projects`),
+    /** Проекты компании: активные или архивные — двумя разными списками. */
+    list: (companyId: string, status: ProjectStatus = "active") =>
+      request<ProjectSummary[]>(`/companies/${companyId}/projects?status=${status}`),
     create: (
       companyId: string,
       payload: { name: string; description?: string; goal?: string; first_message?: string },
-    ) => request<Project>(`/companies/${companyId}/projects`, { method: "POST", body: payload }),
+    ) =>
+      request<ProjectCreated>(`/companies/${companyId}/projects`, {
+        method: "POST",
+        body: payload,
+      }),
     get: (projectId: string) => request<Project>(`/projects/${projectId}`),
     update: (projectId: string, payload: Partial<Project>) =>
       request<Project>(`/projects/${projectId}`, { method: "PATCH", body: payload }),
     archive: (projectId: string) =>
       request<Project>(`/projects/${projectId}/archive`, { method: "POST" }),
+    restore: (projectId: string) =>
+      request<Project>(`/projects/${projectId}/restore`, { method: "POST" }),
+    /** Удаляет проект вместе с перепиской; файлы остаются файлами компании. */
+    remove: (projectId: string) =>
+      request<{ ok: boolean }>(`/projects/${projectId}`, { method: "DELETE" }),
     stats: (projectId: string) =>
-      request<{ messages: number; runs: number; cost_usd: number }>(
+      request<{ messages: number; runs: number; cost_rub: number }>(
         `/projects/${projectId}/stats`,
       ),
     files: (projectId: string) => request<StoredFile[]>(`/projects/${projectId}/files`),
@@ -267,6 +349,17 @@ export const api = {
       request<AdminAgent>(`/admin/agents/${agentId}`, { method: "PATCH", body: payload }),
     deleteAgent: (agentId: string) =>
       request<{ ok: boolean }>(`/admin/agents/${agentId}`, { method: "DELETE" }),
+    /** Загружает аватарку агента: `default` — анфас, `thinking` — за работой. */
+    setAgentAvatar: (agentId: string, variant: "default" | "thinking", file: File) => {
+      const form = new FormData();
+      form.append("upload", file);
+      return request<AdminAgent>(`/admin/agents/${agentId}/avatar/${variant}`, {
+        method: "POST",
+        body: form,
+      });
+    },
+    clearAgentAvatar: (agentId: string, variant: "default" | "thinking") =>
+      request<AdminAgent>(`/admin/agents/${agentId}/avatar/${variant}`, { method: "DELETE" }),
     setAgentTools: (agentId: string, toolIds: string[]) =>
       request<AdminAgent>(`/admin/agents/${agentId}/tools`, {
         method: "PUT",
@@ -277,41 +370,110 @@ export const api = {
         method: "PUT",
         body: { knowledge_base_ids: baseIds },
       }),
+    // Инструменты не заводят из интерфейса: инструмент — это код, а не
+    // запись в таблице. В админке их только включают и выключают.
     tools: () => request<AdminTool[]>("/admin/tools"),
-    toolImplementations: () => request<string[]>("/admin/tools/implementations"),
-    createTool: (payload: Record<string, unknown>) =>
-      request<AdminTool>("/admin/tools", { method: "POST", body: payload }),
     updateTool: (toolId: string, payload: Record<string, unknown>) =>
       request<AdminTool>(`/admin/tools/${toolId}`, { method: "PATCH", body: payload }),
-    deleteTool: (toolId: string) =>
-      request<{ ok: boolean }>(`/admin/tools/${toolId}`, { method: "DELETE" }),
     models: () => request<AdminModel[]>("/admin/models"),
-    createModel: (payload: Record<string, unknown>) =>
-      request<AdminModel>("/admin/models", { method: "POST", body: payload }),
+    /** Каталог RouterAI, отфильтрованный до моделей, пригодных для агентов. */
+    modelCatalog: (params: { query?: string; refresh?: boolean } = {}) => {
+      const search = new URLSearchParams();
+      if (params.query) search.set("query", params.query);
+      if (params.refresh) search.set("refresh", "true");
+      const suffix = search.toString() ? `?${search}` : "";
+      return request<CatalogModel[]>(`/admin/models/catalog${suffix}`);
+    },
+    /** Подключает модель каталога: цены и лимиты приезжают вместе с ней. */
+    importModel: (modelKey: string) =>
+      request<AdminModel>("/admin/models", { method: "POST", body: { model_key: modelKey } }),
+    syncModelPrices: () =>
+      request<{ updated: number; message: string }>("/admin/models/sync", { method: "POST" }),
     /** Частичное обновление: можно прислать только изменённые поля. */
     updateModel: (modelId: string, payload: Record<string, unknown>) =>
       request<AdminModel>(`/admin/models/${modelId}`, { method: "PATCH", body: payload }),
+    deleteModel: (modelId: string) =>
+      request<{ ok: boolean }>(`/admin/models/${modelId}`, { method: "DELETE" }),
     knowledgeBases: () => request<AdminKnowledgeBase[]>("/admin/knowledge-bases"),
-    createKnowledgeBase: (payload: { name: string; slug?: string; description?: string }) =>
+    /** Идентификатор базы строит сервер из названия — клиент его не задаёт. */
+    createKnowledgeBase: (payload: { name: string; description?: string }) =>
       request<AdminKnowledgeBase>("/admin/knowledge-bases", { method: "POST", body: payload }),
+    deleteKnowledgeBase: (baseId: string) =>
+      request<{ ok: boolean }>(`/admin/knowledge-bases/${baseId}`, { method: "DELETE" }),
     documents: (baseId: string) =>
-      request<Record<string, unknown>[]>(`/admin/knowledge-bases/${baseId}/documents`),
+      request<AdminDocument[]>(`/admin/knowledge-bases/${baseId}/documents`),
     uploadDocument: (baseId: string, file: File, title?: string) => {
       const form = new FormData();
       form.append("upload", file);
       if (title) form.append("title", title);
-      return request<Record<string, unknown>>(`/admin/knowledge-bases/${baseId}/documents`, {
+      return request<AdminDocument>(`/admin/knowledge-bases/${baseId}/documents`, {
         method: "POST",
         body: form,
       });
     },
+    /** Ранее загруженные файлы, доступные для подключения к этой базе знаний. */
+    availableFiles: (baseId: string) =>
+      request<ReusableFile[]>(`/admin/knowledge-bases/${baseId}/available-files`),
+    /** Подключает уже загруженный файл — без повторной загрузки. */
+    attachFile: (baseId: string, fileId: string, title?: string) =>
+      request<AdminDocument>(`/admin/knowledge-bases/${baseId}/documents/from-file`, {
+        method: "POST",
+        body: { file_id: fileId, ...(title ? { title } : {}) },
+      }),
+    deleteDocument: (documentId: string) =>
+      request<{ ok: boolean }>(`/admin/documents/${documentId}`, { method: "DELETE" }),
+    reindexDocument: (documentId: string) =>
+      request<{ ok: boolean }>(`/admin/documents/${documentId}/reindex`, { method: "POST" }),
+    // Доступ к администрированию: роли собираются из прав, права выдаются
+    // пользователям ролями. Список прав приходит с сервера вместе с
+    // подписями — форма роли не может разойтись с тем, что проверяет API.
+    permissions: () => request<PermissionInfo[]>("/admin/permissions"),
+    roles: () => request<AdminRole[]>("/admin/roles"),
+    createRole: (payload: {
+      name: string;
+      description?: string;
+      permissions: Permission[];
+    }) => request<AdminRole>("/admin/roles", { method: "POST", body: payload }),
+    updateRole: (
+      roleId: string,
+      payload: { name?: string; description?: string; permissions?: Permission[] },
+    ) => request<AdminRole>(`/admin/roles/${roleId}`, { method: "PATCH", body: payload }),
+    deleteRole: (roleId: string) =>
+      request<{ ok: boolean }>(`/admin/roles/${roleId}`, { method: "DELETE" }),
+
+    users: (params: { query?: string; limit?: number; offset?: number } = {}) => {
+      const search = new URLSearchParams();
+      search.set("limit", String(params.limit ?? 50));
+      search.set("offset", String(params.offset ?? 0));
+      if (params.query) search.set("query", params.query);
+      return request<AdminUserPage>(`/admin/users?${search}`);
+    },
+    /** Заменяет набор ролей пользователя целиком. */
+    setUserRoles: (userId: string, roleIds: string[]) =>
+      request<AdminUser>(`/admin/users/${userId}/roles`, {
+        method: "PUT",
+        body: { role_ids: roleIds },
+      }),
+    setUserActive: (userId: string, isActive: boolean) =>
+      request<AdminUser>(`/admin/users/${userId}/active`, {
+        method: "PATCH",
+        body: { is_active: isActive },
+      }),
+    userBalance: (userId: string) =>
+      request<AdminUserBalance>(`/admin/users/${userId}/balance`),
+    topUpUserBalance: (userId: string, amountRub: number, description?: string) =>
+      request<AdminUserBalance>(`/admin/users/${userId}/balance/topup`, {
+        method: "POST",
+        body: { amount_rub: amountRub, ...(description ? { description } : {}) },
+      }),
+
     stats: () =>
       request<{
         users: number;
         companies: number;
         projects: number;
         runs_last_30d: number;
-        cost_last_30d_usd: number;
+        cost_last_30d_rub: number;
         active_agents: number;
         active_tools: number;
       }>("/admin/stats"),
