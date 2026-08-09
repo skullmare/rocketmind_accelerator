@@ -12,23 +12,31 @@
 
 import type {
   AdminAgent,
+  AdminDocument,
   AdminKnowledgeBase,
   AdminModel,
   AdminTool,
   AgentProfile,
   AuditEntry,
+  Balance,
+  BalanceEntry,
+  CatalogModel,
   Company,
   CompanyRole,
   CompanyWithRole,
   Member,
   Message,
+  Payment,
   Project,
   ProjectSummary,
+  ReusableFile,
   Run,
   RunEvent,
   RunStep,
   StoredFile,
-  Usage,
+  UsageBreakdown,
+  UsagePage,
+  UsageSummary,
   User,
 } from "./types";
 
@@ -146,7 +154,7 @@ export const api = {
         body: { email, code },
       }),
     me: () => request<User>("/auth/me"),
-    updateProfile: (payload: { full_name?: string; about?: string }) =>
+    updateProfile: (payload: { full_name?: string; about?: string; locale?: string }) =>
       request<User>("/auth/me", { method: "PATCH", body: payload }),
     completeOnboarding: () =>
       request<User>("/auth/me/complete-onboarding", { method: "POST" }),
@@ -179,11 +187,41 @@ export const api = {
       request<{ ok: boolean }>(`/companies/${companyId}/members/${memberId}`, {
         method: "DELETE",
       }),
-    usage: (companyId: string) => request<Usage>(`/companies/${companyId}/usage`),
-    usageByAgent: (companyId: string) =>
-      request<{ agent_key: string; cost_usd: number; tokens: number; calls: number }[]>(
-        `/companies/${companyId}/usage/by-agent`,
+  },
+
+  /**
+   * Биллинг компании: баланс, журнал вызовов моделей и пополнение.
+   * Тарифов нет — расходы ограничивает только баланс.
+   */
+  billing: {
+    balance: (companyId: string) =>
+      request<Balance>(`/companies/${companyId}/billing/balance`),
+    usage: (companyId: string, params: { limit?: number; offset?: number } = {}) => {
+      const query = new URLSearchParams();
+      query.set("limit", String(params.limit ?? 50));
+      query.set("offset", String(params.offset ?? 0));
+      return request<UsagePage>(`/companies/${companyId}/billing/usage?${query}`);
+    },
+    summary: (companyId: string, days = 30) =>
+      request<UsageSummary>(`/companies/${companyId}/billing/summary?days=${days}`),
+    breakdown: (companyId: string, by: "agent" | "model", days = 30) =>
+      request<UsageBreakdown[]>(
+        `/companies/${companyId}/billing/breakdown?by=${by}&days=${days}`,
       ),
+    entries: (companyId: string, limit = 50) =>
+      request<BalanceEntry[]>(`/companies/${companyId}/billing/entries?limit=${limit}`),
+    topUp: (companyId: string, amountRub: number, returnUrl?: string) =>
+      request<Payment>(`/companies/${companyId}/billing/topup`, {
+        method: "POST",
+        body: { amount_rub: amountRub, ...(returnUrl ? { return_url: returnUrl } : {}) },
+      }),
+    payments: (companyId: string) =>
+      request<Payment[]>(`/companies/${companyId}/billing/payments`),
+    /** Перечитывает платёж у провайдера — после возврата со страницы оплаты. */
+    refreshPayment: (companyId: string, paymentId: string) =>
+      request<Payment>(`/companies/${companyId}/billing/payments/${paymentId}/refresh`, {
+        method: "POST",
+      }),
   },
 
   projects: {
@@ -286,25 +324,53 @@ export const api = {
     deleteTool: (toolId: string) =>
       request<{ ok: boolean }>(`/admin/tools/${toolId}`, { method: "DELETE" }),
     models: () => request<AdminModel[]>("/admin/models"),
-    createModel: (payload: Record<string, unknown>) =>
-      request<AdminModel>("/admin/models", { method: "POST", body: payload }),
+    /** Каталог OpenRouter, отфильтрованный до моделей, пригодных для агентов. */
+    modelCatalog: (params: { query?: string; refresh?: boolean } = {}) => {
+      const search = new URLSearchParams();
+      if (params.query) search.set("query", params.query);
+      if (params.refresh) search.set("refresh", "true");
+      const suffix = search.toString() ? `?${search}` : "";
+      return request<CatalogModel[]>(`/admin/models/catalog${suffix}`);
+    },
+    /** Подключает модель каталога: цены и лимиты приезжают вместе с ней. */
+    importModel: (modelKey: string) =>
+      request<AdminModel>("/admin/models", { method: "POST", body: { model_key: modelKey } }),
+    syncModelPrices: () =>
+      request<{ updated: number; message: string }>("/admin/models/sync", { method: "POST" }),
     /** Частичное обновление: можно прислать только изменённые поля. */
     updateModel: (modelId: string, payload: Record<string, unknown>) =>
       request<AdminModel>(`/admin/models/${modelId}`, { method: "PATCH", body: payload }),
+    deleteModel: (modelId: string) =>
+      request<{ ok: boolean }>(`/admin/models/${modelId}`, { method: "DELETE" }),
     knowledgeBases: () => request<AdminKnowledgeBase[]>("/admin/knowledge-bases"),
     createKnowledgeBase: (payload: { name: string; slug?: string; description?: string }) =>
       request<AdminKnowledgeBase>("/admin/knowledge-bases", { method: "POST", body: payload }),
+    deleteKnowledgeBase: (baseId: string) =>
+      request<{ ok: boolean }>(`/admin/knowledge-bases/${baseId}`, { method: "DELETE" }),
     documents: (baseId: string) =>
-      request<Record<string, unknown>[]>(`/admin/knowledge-bases/${baseId}/documents`),
+      request<AdminDocument[]>(`/admin/knowledge-bases/${baseId}/documents`),
     uploadDocument: (baseId: string, file: File, title?: string) => {
       const form = new FormData();
       form.append("upload", file);
       if (title) form.append("title", title);
-      return request<Record<string, unknown>>(`/admin/knowledge-bases/${baseId}/documents`, {
+      return request<AdminDocument>(`/admin/knowledge-bases/${baseId}/documents`, {
         method: "POST",
         body: form,
       });
     },
+    /** Ранее загруженные файлы, доступные для подключения к этой базе знаний. */
+    availableFiles: (baseId: string) =>
+      request<ReusableFile[]>(`/admin/knowledge-bases/${baseId}/available-files`),
+    /** Подключает уже загруженный файл — без повторной загрузки. */
+    attachFile: (baseId: string, fileId: string, title?: string) =>
+      request<AdminDocument>(`/admin/knowledge-bases/${baseId}/documents/from-file`, {
+        method: "POST",
+        body: { file_id: fileId, ...(title ? { title } : {}) },
+      }),
+    deleteDocument: (documentId: string) =>
+      request<{ ok: boolean }>(`/admin/documents/${documentId}`, { method: "DELETE" }),
+    reindexDocument: (documentId: string) =>
+      request<{ ok: boolean }>(`/admin/documents/${documentId}/reindex`, { method: "POST" }),
     stats: () =>
       request<{
         users: number;

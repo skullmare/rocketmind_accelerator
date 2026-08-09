@@ -1,9 +1,15 @@
 "use client";
 
-/** Страница компании: профиль, участники и расходы по агентам. */
+/**
+ * Страница компании: профиль, участники и расходы по агентам.
+ *
+ * Количество участников не ограничено: тарифов в системе нет, а стоимость
+ * работы ограничивает баланс компании, а не число людей в ней.
+ */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Loader2, UserPlus } from "lucide-react";
+import { Loader2, UserPlus, Wallet } from "lucide-react";
+import Link from "next/link";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -14,8 +20,8 @@ import { Input, Label, Select, Textarea } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import { useCurrentCompany } from "@/lib/store";
-import type { CompanyRole } from "@/lib/types";
-import { formatCost } from "@/lib/utils";
+import type { Company, CompanyRole } from "@/lib/types";
+import { formatRub, formatTokens } from "@/lib/utils";
 
 const ROLE_LABELS: Record<CompanyRole, string> = {
   owner: "Владелец",
@@ -30,11 +36,6 @@ export default function CompanyPage() {
   const companyId = current?.company.id;
   const canManage = current?.role === "owner" || current?.role === "admin";
 
-  const [profile, setProfile] = useState({
-    name: current?.company.name ?? "",
-    industry: current?.company.industry ?? "",
-    description: current?.company.description ?? "",
-  });
   const [invite, setInvite] = useState({ email: "", role: "member" as CompanyRole });
 
   const members = useQuery({
@@ -44,15 +45,15 @@ export default function CompanyPage() {
   });
 
   const usageByAgent = useQuery({
-    queryKey: ["usage-by-agent", companyId],
-    queryFn: () => api.companies.usageByAgent(companyId!),
+    queryKey: ["billing-breakdown", companyId, "agent"],
+    queryFn: () => api.billing.breakdown(companyId!, "agent"),
     enabled: Boolean(companyId),
   });
 
-  const saveProfile = useMutation({
-    mutationFn: () => api.companies.update(companyId!, profile),
-    onSuccess: () => toast.success("Данные компании обновлены"),
-    onError: (error: Error) => toast.error(error.message),
+  const balance = useQuery({
+    queryKey: ["balance", companyId],
+    queryFn: () => api.billing.balance(companyId!),
+    enabled: Boolean(companyId),
   });
 
   const inviteMember = useMutation({
@@ -67,52 +68,25 @@ export default function CompanyPage() {
 
   return (
     <div className="mx-auto max-w-4xl space-y-6 px-6 py-8">
-      <h1 className="h3 text-foreground">Компания</h1>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <h1 className="h3 text-foreground">Компания</h1>
+        <Link href="/billing">
+          <Button variant="outline" size="sm">
+            <Wallet className="h-3.5 w-3.5" />
+            Баланс: {formatRub(balance.data?.amount_rub ?? 0)}
+          </Button>
+        </Link>
+      </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Профиль компании</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div>
-            <Label htmlFor="name">Название</Label>
-            <Input
-              id="name"
-              value={profile.name}
-              disabled={!canManage}
-              onChange={(event) => setProfile({ ...profile, name: event.target.value })}
-            />
-          </div>
-          <div>
-            <Label htmlFor="industry">Отрасль</Label>
-            <Input
-              id="industry"
-              value={profile.industry}
-              disabled={!canManage}
-              onChange={(event) => setProfile({ ...profile, industry: event.target.value })}
-            />
-          </div>
-          <div>
-            <Label htmlFor="description">Чем занимается компания</Label>
-            <Textarea
-              id="description"
-              rows={3}
-              value={profile.description}
-              disabled={!canManage}
-              onChange={(event) => setProfile({ ...profile, description: event.target.value })}
-            />
-            <p className="mt-1.5 text-12 text-muted-foreground">
-              Этот текст входит в контекст, с которым работают агенты.
-            </p>
-          </div>
-          {canManage ? (
-            <Button onClick={() => saveProfile.mutate()} disabled={saveProfile.isPending}>
-              {saveProfile.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-              Сохранить
-            </Button>
-          ) : null}
-        </CardContent>
-      </Card>
+      {/* Ключ по id компании: переключение в боковой панели пересобирает
+          форму, и пользователь не редактирует данные предыдущей компании. */}
+      {current ? (
+        <CompanyProfileForm
+          key={current.company.id}
+          company={current.company}
+          canManage={canManage}
+        />
+      ) : null}
 
       <Card>
         <CardHeader>
@@ -187,10 +161,12 @@ export default function CompanyPage() {
           ) : usageByAgent.data && usageByAgent.data.length > 0 ? (
             <ul className="space-y-2">
               {usageByAgent.data.map((row) => (
-                <li key={row.agent_key} className="flex items-center justify-between text-14">
-                  <span className="text-foreground">{row.agent_key}</span>
-                  <span className="text-muted-foreground">
-                    {row.calls} вызовов · {formatCost(row.cost_usd)}
+                <li key={row.key} className="flex items-center justify-between gap-3 text-14">
+                  <span className="min-w-0 truncate text-foreground">{row.key}</span>
+                  <span className="shrink-0 text-muted-foreground">
+                    {row.calls} вызовов ·{" "}
+                    {formatTokens(row.input_tokens + row.output_tokens)} токенов ·{" "}
+                    {formatRub(row.cost_rub)}
                   </span>
                 </li>
               ))}
@@ -201,5 +177,74 @@ export default function CompanyPage() {
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+/** Профиль компании — контекст, с которым работают агенты. */
+function CompanyProfileForm({
+  company,
+  canManage,
+}: {
+  company: Company;
+  canManage: boolean;
+}) {
+  const [profile, setProfile] = useState({
+    name: company.name,
+    industry: company.industry ?? "",
+    description: company.description ?? "",
+  });
+
+  const save = useMutation({
+    mutationFn: () => api.companies.update(company.id, profile),
+    onSuccess: () => toast.success("Данные компании обновлены"),
+    onError: (error: Error) => toast.error(error.message),
+  });
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Профиль компании</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div>
+          <Label htmlFor="name">Название</Label>
+          <Input
+            id="name"
+            value={profile.name}
+            disabled={!canManage}
+            onChange={(event) => setProfile({ ...profile, name: event.target.value })}
+          />
+        </div>
+        <div>
+          <Label htmlFor="industry">Отрасль</Label>
+          <Input
+            id="industry"
+            value={profile.industry}
+            disabled={!canManage}
+            onChange={(event) => setProfile({ ...profile, industry: event.target.value })}
+          />
+        </div>
+        <div>
+          <Label htmlFor="description">Чем занимается компания</Label>
+          <Textarea
+            id="description"
+            rows={3}
+            value={profile.description}
+            disabled={!canManage}
+            onChange={(event) => setProfile({ ...profile, description: event.target.value })}
+          />
+          <p className="mt-1.5 text-12 text-muted-foreground">
+            Этот текст входит в контекст, с которым работают агенты. У каждой компании
+            он свой.
+          </p>
+        </div>
+        {canManage ? (
+          <Button onClick={() => save.mutate()} disabled={save.isPending}>
+            {save.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+            Сохранить
+          </Button>
+        ) : null}
+      </CardContent>
+    </Card>
   );
 }

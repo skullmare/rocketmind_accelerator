@@ -162,23 +162,84 @@ export interface StoredFile {
   created_at: string;
 }
 
-export interface Usage {
-  plan: string;
-  limits: {
-    max_projects: number;
-    max_members: number;
-    max_runs_per_month: number;
-    max_cost_usd_per_month: number;
-    max_cost_usd_per_run: number;
-    max_storage_mb: number;
-    max_parallel_runs: number;
-  };
-  runs_this_month: number;
-  runs_left: number;
-  cost_this_month_usd: number;
-  budget_left_usd: number;
-  projects: number;
-  storage_mb: number;
+// --- Биллинг ----------------------------------------------------------------
+//
+// Тарифов нет: у компании есть рублёвый баланс, с которого списывается
+// стоимость каждого вызова модели.
+
+export interface Balance {
+  amount_rub: number;
+  total_topped_up_rub: number;
+  total_spent_rub: number;
+  /** Курс, по которому стоимость моделей переводится в рубли. */
+  usd_rub_rate: number;
+}
+
+/** Один вызов: какая модель, сколько токенов и по какой цене. */
+export interface UsageRecord {
+  id: string;
+  kind: "llm" | "embedding" | "tool";
+  resource_key: string;
+  agent_key: string | null;
+  run_id: string | null;
+  project_id: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  input_price_per_1m: number;
+  output_price_per_1m: number;
+  cost_usd: number;
+  cost_rub: number;
+  usd_rub_rate: number;
+  created_at: string;
+}
+
+export interface UsagePage {
+  items: UsageRecord[];
+  total: number;
+  has_more: boolean;
+}
+
+export interface UsageSummary {
+  days: number;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  cost_rub: number;
+  runs: number;
+  messages: number;
+}
+
+export interface UsageBreakdown {
+  key: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  cost_rub: number;
+}
+
+export interface BalanceEntry {
+  id: string;
+  kind: "topup" | "charge" | "refund" | "adjustment";
+  amount_rub: number;
+  balance_after_rub: number;
+  description: string;
+  run_id: string | null;
+  payment_id: string | null;
+  created_at: string;
+}
+
+export type PaymentStatus = "pending" | "waiting_for_capture" | "succeeded" | "canceled";
+
+export interface Payment {
+  id: string;
+  amount_rub: number;
+  status: PaymentStatus;
+  description: string;
+  confirmation_url: string | null;
+  credited_at: string | null;
+  created_at: string;
 }
 
 // --- События процесса работы агентов ---------------------------------------
@@ -318,7 +379,7 @@ export interface AdminAgent {
   knowledge_base_ids: string[];
 }
 
-/** Модель в админ-панели. */
+/** Подключённая модель в админ-панели. */
 export interface AdminModel {
   id: string;
   provider: string;
@@ -332,6 +393,23 @@ export interface AdminModel {
   supports_tools: boolean;
   is_active: boolean;
   is_default: boolean;
+}
+
+/**
+ * Модель каталога OpenRouter. Форма добавления моделей убрана: список и цены
+ * приходят от провайдера, администратор только подключает нужные.
+ */
+export interface CatalogModel {
+  model_key: string;
+  display_name: string;
+  description: string;
+  input_price_per_1m: number;
+  output_price_per_1m: number;
+  context_window: number;
+  max_output_tokens: number;
+  supports_tools: boolean;
+  supports_json_mode: boolean;
+  is_connected: boolean;
 }
 
 /** Инструмент в админ-панели. */
@@ -356,6 +434,29 @@ export interface AdminKnowledgeBase {
   description: string | null;
   is_active: boolean;
   document_count: number;
+}
+
+/** Документ базы знаний. */
+export interface AdminDocument {
+  id: string;
+  knowledge_base_id: string;
+  title: string;
+  source_type: string;
+  status: "pending" | "processing" | "indexed" | "failed";
+  error_message: string | null;
+  chunk_count: number;
+  token_count: number;
+  created_at: string;
+}
+
+/** Ранее загруженный файл, доступный для переиспользования. */
+export interface ReusableFile {
+  id: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  created_at: string;
+  is_attached: boolean;
 }
 
 /** Запись журнала аудита. */
