@@ -27,16 +27,20 @@ export function Composer({
   companyId,
   projectId,
   disabled,
+  initialValue = "",
   onSend,
   onError,
 }: {
   companyId: string;
   projectId: string;
   disabled: boolean;
+  /** Черновик, перенесённый из другого экрана. Подставляется при монтировании. */
+  initialValue?: string;
   onSend: (content: string, attachmentIds: string[]) => Promise<void>;
   onError: (message: string) => void;
 }) {
-  const [value, setValue] = useState("");
+  const [value, setValue] = useState(initialValue);
+
   const [attachments, setAttachments] = useState<StoredFile[]>([]);
   const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);

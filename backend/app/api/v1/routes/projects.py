@@ -22,11 +22,12 @@ from app.api.deps import (
     SettingsDep,
     client_ip,
 )
-from app.core.errors import PermissionDenied
+from app.core.errors import PermissionDenied, QuotaExceeded
 from app.db.models import CompanyRole
 from app.schemas.chat import ActiveRunOut, MessageOut, SendMessageIn, SendMessageOut
 from app.schemas.common import OkResponse
 from app.schemas.workspace import (
+    ProjectCreatedOut,
     ProjectCreateIn,
     ProjectOut,
     ProjectStatsOut,
@@ -41,7 +42,7 @@ router = APIRouter(tags=["projects"])
 
 @router.post(
     "/companies/{company_id}/projects",
-    response_model=ProjectOut,
+    response_model=ProjectCreatedOut,
     status_code=status.HTTP_201_CREATED,
 )
 async def create_project(
@@ -52,8 +53,13 @@ async def create_project(
     projects: ProjectServiceDep,
     conversations: ConversationServiceDep,
     audit: AuditDep,
-) -> ProjectOut:
-    """Создаёт проект. Можно сразу отправить первое сообщение Alex."""
+) -> ProjectCreatedOut:
+    """Создаёт проект. Можно сразу отправить первое сообщение Alex.
+
+    Нехватка денег на балансе не отменяет создание проекта: у новой компании
+    баланс нулевой, и иначе онбординг заканчивался бы ошибкой вместо рабочего
+    чата. Проект создаётся, ход не стартует, а причина возвращается клиенту.
+    """
     access.require(CompanyRole.member)
 
     project = await projects.create(
@@ -72,13 +78,19 @@ async def create_project(
         ip_address=client_ip(request),
     )
 
-    if payload.first_message:
+    created = ProjectCreatedOut.model_validate(project)
+    if not payload.first_message:
+        return created
+
+    try:
         _, run = await conversations.send_message(
             project=project, author=access.user, content=payload.first_message
         )
-        await enqueue_turn(run.id)
+    except QuotaExceeded as exc:
+        return created.model_copy(update={"first_message_error": exc.message})
 
-    return ProjectOut.model_validate(project)
+    await enqueue_turn(run.id)
+    return created.model_copy(update={"run_id": run.id})
 
 
 @router.get("/companies/{company_id}/projects", response_model=list[ProjectSummaryOut])

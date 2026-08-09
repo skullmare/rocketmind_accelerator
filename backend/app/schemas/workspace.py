@@ -100,6 +100,20 @@ class ProjectOut(APIModel):
     updated_at: datetime
 
 
+class ProjectCreatedOut(ProjectOut):
+    """Созданный проект и судьба его первого сообщения.
+
+    Проект создаётся даже тогда, когда на балансе нет денег: иначе новый
+    пользователь не смог бы завершить онбординг. Ход при этом не стартует,
+    и интерфейс должен сказать об этом прямо, а не молча показать пустой чат.
+    """
+
+    #: Ход, запущенный первым сообщением. `None` — сообщение не отправлено.
+    run_id: uuid.UUID | None = None
+    #: Почему первое сообщение не ушло (нулевой баланс, лимит запусков).
+    first_message_error: str | None = None
+
+
 class ProjectSummaryOut(BaseModel):
     project: ProjectOut
     message_count: int

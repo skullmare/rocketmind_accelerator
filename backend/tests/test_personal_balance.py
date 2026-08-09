@@ -66,12 +66,12 @@ def _company_service(amount: str) -> tuple[BalanceService, _BalanceSessionStub, 
     return BalanceService(session), session, balance  # type: ignore[arg-type]
 
 
-# --- Приветственный баланс --------------------------------------------------
+# --- Стартовый баланс -------------------------------------------------------
 
 
-def test_new_company_starts_with_money_on_balance() -> None:
-    """Нулевой баланс не давал пройти онбординг: первый же ход упирался в проверку."""
-    assert Settings().welcome_balance_rub == Decimal("100")
+def test_platform_has_no_welcome_grant() -> None:
+    """Подарочных начислений нет: баланс новой компании пополняет только оплата."""
+    assert not hasattr(Settings(), "welcome_balance_rub")
 
 
 # --- Личный баланс ----------------------------------------------------------

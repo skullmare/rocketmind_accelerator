@@ -9,6 +9,9 @@
  *
  * Должность хранится в членстве в компании, а не в пользователе: в разных
  * компаниях у человека разные роли, и одно поле на всех было бы неправдой.
+ *
+ * Здесь же личный баланс: остатки удалённых компаний принадлежат человеку,
+ * а не какой-либо из его компаний, поэтому в разделе «Биллинг» им не место.
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -17,6 +20,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { PersonalBalanceCard } from "@/components/billing/personal-balance-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -70,6 +74,10 @@ export default function ProfilePage() {
       {/* Ключ по id: форма пересобирается вместе со сменой пользователя,
           и начальные значения не приходится досинхронизировать эффектом. */}
       <ProfileForm key={user.id} user={user} />
+
+      {/* Личный баланс принадлежит человеку, а не компании: он переживает
+          любую из них и поэтому живёт здесь, а не в разделе «Биллинг». */}
+      <PersonalBalanceCard />
 
       <Card>
         <CardHeader>

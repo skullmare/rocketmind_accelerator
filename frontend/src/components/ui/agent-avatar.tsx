@@ -4,9 +4,11 @@ import { cn, initials } from "@/lib/utils";
 /**
  * Аватарка агента по разделу 6.3.4 дизайн-системы Rocketmind.
  *
- * Форма круглая, всегда с бордером и всегда с fallback: если изображение не
- * задано в админ-панели, показываются инициалы на тихой поверхности — пустого
- * или битого `<img>` пользователь увидеть не должен.
+ * Лицо агента — главное, что отличает одного специалиста от другого, поэтому
+ * картинка показывается без подложки: ни серого круга, ни фирменной заливки
+ * под ней нет, и изображение вписывается целиком (`object-contain`), а не
+ * обрезается по кругу. Заливка и бордер остаются только у запасного варианта
+ * с инициалами — там без поверхности читать нечего.
  *
  * У каждого агента две картинки: обычная и для состояния работы. Пока агент
  * работает, аватар пульсирует жёлтым — это единственный индикатор активности,
@@ -28,10 +30,10 @@ export function AgentAvatar({
   accentColor?: string | null;
 }) {
   const sizes = {
-    xs: "h-6 w-6 text-10",
-    sm: "h-8 w-8 text-12",
-    md: "h-10 w-10 text-14",
-    lg: "h-12 w-12 text-16",
+    xs: "h-8 w-8 text-12",
+    sm: "h-10 w-10 text-14",
+    md: "h-12 w-12 text-16",
+    lg: "h-16 w-16 text-18",
   } as const;
 
   // Картинку отдаёт API, а он присылает путь без домена — достраиваем.
@@ -42,15 +44,18 @@ export function AgentAvatar({
   return (
     <div
       className={cn(
-        "relative flex shrink-0 items-center justify-center overflow-hidden rounded-full",
-        "border border-border bg-rm-gray-1 font-mono uppercase text-muted-foreground",
+        "relative flex shrink-0 items-center justify-center rounded-full",
         sizes[size],
-        thinking && "animate-pulse-ring ring-1 ring-primary",
+        source
+          ? "bg-transparent"
+          : "overflow-hidden border border-border bg-rm-gray-1 font-mono uppercase text-muted-foreground",
+        thinking && "animate-pulse-ring",
+        thinking && !source && "ring-1 ring-primary",
       )}
-      // Фирменный цвет агента задаётся в админке; текст поверх — тёмный,
-      // как того требует правило контраста на цветной заливке.
+      // Фирменный цвет агента задаётся в админке и красит только подложку
+      // инициалов: под картинкой заливки быть не должно.
       style={
-        accentColor
+        accentColor && !source
           ? {
               backgroundColor: accentColor,
               color: "var(--primary-foreground)",
@@ -62,7 +67,7 @@ export function AgentAvatar({
     >
       {source ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={source} alt={name} className="h-full w-full object-cover" />
+        <img src={source} alt={name} className="h-full w-full object-contain" />
       ) : (
         initials(name)
       )}

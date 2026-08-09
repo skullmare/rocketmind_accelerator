@@ -123,11 +123,17 @@ routes → services → {models, ai, storage, knowledge, billing}
 | DELETE | `/companies/{id}` | Удаление; остаток уходит владельцу (только владелец) |
 | GET/POST | `/companies/{id}/members` | Участники |
 | PATCH/DELETE | `/companies/{id}/members/{member_id}` | Роль / удаление (admin и owner) |
-| GET/POST | `/companies/{id}/projects` | Проекты (`include_archived`) |
+| GET/POST | `/companies/{id}/projects` | Проекты (`include_archived`). При создании можно сразу отправить `first_message` |
 | GET/PATCH | `/projects/{id}` | Проект |
 | DELETE | `/projects/{id}` | Удаление (автор проекта или admin компании) |
 | POST | `/projects/{id}/archive` · `/restore` | Архивация |
 | GET | `/projects/{id}/stats` | Сводка |
+
+Создание проекта переживает пустой баланс. Первое сообщение отправляется
+тем же запросом, но нехватка денег его не отменяет: проект создаётся, ход не
+стартует, а причина возвращается в `ProjectCreatedOut.first_message_error`.
+Иначе онбординг нового пользователя заканчивался бы ошибкой — у новой
+компании баланс нулевой, приветственных начислений в системе нет.
 
 Роль участника меняют и участников удаляют владелец и администратор, но не
 выше себя: администратор не может тронуть владельца, иначе роль admin давала

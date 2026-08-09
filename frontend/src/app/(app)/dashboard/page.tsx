@@ -26,6 +26,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
@@ -230,6 +231,7 @@ function ProjectCard({
   onRemove: () => void;
 }) {
   const archived = project.status === "archived";
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
   return (
     <Card className="h-full">
@@ -280,20 +282,26 @@ function ProjectCard({
                 variant="ghost"
                 size="icon-sm"
                 disabled={pending}
-                onClick={() => {
-                  if (
-                    confirm(
-                      `Удалить проект «${project.name}» вместе со всей перепиской? Действие необратимо.`,
-                    )
-                  ) {
-                    onRemove();
-                  }
-                }}
+                onClick={() => setConfirmOpen(true)}
                 aria-label="Удалить проект"
                 title="Удалить"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </Button>
+
+              <ConfirmDialog
+                open={confirmOpen}
+                onOpenChange={setConfirmOpen}
+                title={`Удалить проект «${project.name}»?`}
+                description="Вместе с проектом исчезнет вся переписка с Alex и результаты работы агентов. Действие необратимо. Загруженные файлы останутся файлами компании."
+                confirmLabel="Удалить проект"
+                destructive
+                pending={pending}
+                onConfirm={() => {
+                  setConfirmOpen(false);
+                  onRemove();
+                }}
+              />
             </div>
           ) : null}
         </div>

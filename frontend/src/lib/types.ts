@@ -56,6 +56,18 @@ export interface Project {
   updated_at: string;
 }
 
+/**
+ * Только что созданный проект и судьба его первого сообщения.
+ *
+ * Проект создаётся даже при пустом балансе: иначе новый пользователь не мог
+ * бы завершить онбординг. Ход при этом не стартует, и `first_message_error`
+ * объясняет почему.
+ */
+export interface ProjectCreated extends Project {
+  run_id: string | null;
+  first_message_error: string | null;
+}
+
 export interface ProjectSummary {
   project: Project;
   message_count: number;

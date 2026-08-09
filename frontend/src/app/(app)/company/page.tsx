@@ -20,7 +20,9 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input, Label, Select, Textarea } from "@/components/ui/input";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { Input, Label, Textarea } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import { useCurrentCompany, useSession } from "@/lib/store";
@@ -36,6 +38,12 @@ const ROLE_LABELS: Record<CompanyRole, string> = {
 
 /** Роли, которые можно назначить участнику. Владельца назначает только владелец. */
 const ASSIGNABLE_ROLES: CompanyRole[] = ["viewer", "member", "admin", "owner"];
+
+/** Роли, которые можно выдать приглашённому: владелец приглашением не назначается. */
+const INVITE_ROLE_OPTIONS = (["member", "admin", "viewer"] as const).map((role) => ({
+  value: role,
+  label: ROLE_LABELS[role],
+}));
 
 export default function CompanyPage() {
   const queryClient = useQueryClient();
@@ -150,15 +158,10 @@ export default function CompanyPage() {
               <Select
                 aria-label="Роль приглашаемого участника"
                 value={invite.role}
-                onChange={(event) =>
-                  setInvite({ ...invite, role: event.target.value as CompanyRole })
-                }
-                className="w-auto"
-              >
-                <option value="member">Участник</option>
-                <option value="admin">Администратор</option>
-                <option value="viewer">Наблюдатель</option>
-              </Select>
+                onValueChange={(role) => setInvite({ ...invite, role: role as CompanyRole })}
+                options={INVITE_ROLE_OPTIONS}
+                className="w-40"
+              />
               <Button
                 onClick={() => inviteMember.mutate()}
                 disabled={!invite.email || inviteMember.isPending}
@@ -207,13 +210,14 @@ function MemberRow({
   const rank: Record<CompanyRole, number> = { viewer: 0, member: 1, admin: 2, owner: 3 };
   const canManage = rank[actorRole] >= rank.admin && rank[member.role] <= rank[actorRole];
   const editable = canManage && !isSelf;
+  const name = member.user.full_name ?? member.user.email;
+
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
   return (
     <li className="flex flex-wrap items-center justify-between gap-3 py-3">
       <div className="min-w-0 flex-1">
-        <p className="truncate text-14 font-medium text-foreground">
-          {member.user.full_name ?? member.user.email}
-        </p>
+        <p className="truncate text-14 font-medium text-foreground">{name}</p>
         <p className="truncate text-12 text-muted-foreground">
           {member.position ?? member.user.email}
         </p>
@@ -223,29 +227,37 @@ function MemberRow({
         <div className="flex shrink-0 items-center gap-2">
           <Select
             aria-label={`Роль участника ${member.user.email}`}
-            className="w-auto"
+            className="w-44"
             value={member.role}
             disabled={pending}
-            onChange={(event) => onChangeRole(event.target.value as CompanyRole)}
-          >
-            {ASSIGNABLE_ROLES.filter((role) => rank[role] <= rank[actorRole]).map((role) => (
-              <option key={role} value={role}>
-                {ROLE_LABELS[role]}
-              </option>
-            ))}
-          </Select>
+            onValueChange={(role) => onChangeRole(role as CompanyRole)}
+            options={ASSIGNABLE_ROLES.filter((role) => rank[role] <= rank[actorRole]).map(
+              (role) => ({ value: role, label: ROLE_LABELS[role] }),
+            )}
+          />
           <Button
             variant="ghost"
             size="icon-sm"
             disabled={pending}
-            onClick={() => {
-              const name = member.user.full_name ?? member.user.email;
-              if (confirm(`Удалить ${name} из компании?`)) onRemove();
-            }}
+            onClick={() => setConfirmOpen(true)}
             aria-label={`Удалить ${member.user.email} из компании`}
           >
             <Trash2 className="h-3.5 w-3.5" />
           </Button>
+
+          <ConfirmDialog
+            open={confirmOpen}
+            onOpenChange={setConfirmOpen}
+            title="Удалить участника?"
+            description={`${name} потеряет доступ к проектам и переписке компании. Вернуть доступ можно повторным приглашением.`}
+            confirmLabel="Удалить"
+            destructive
+            pending={pending}
+            onConfirm={() => {
+              setConfirmOpen(false);
+              onRemove();
+            }}
+          />
         </div>
       ) : (
         <Badge variant={member.role === "owner" ? "yellow-subtle" : "neutral"}>

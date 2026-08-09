@@ -30,6 +30,7 @@ import type {
   Payment,
   PersonalBalance,
   Project,
+  ProjectCreated,
   ProjectSummary,
   ReusableFile,
   Run,
@@ -258,7 +259,11 @@ export const api = {
     create: (
       companyId: string,
       payload: { name: string; description?: string; goal?: string; first_message?: string },
-    ) => request<Project>(`/companies/${companyId}/projects`, { method: "POST", body: payload }),
+    ) =>
+      request<ProjectCreated>(`/companies/${companyId}/projects`, {
+        method: "POST",
+        body: payload,
+      }),
     get: (projectId: string) => request<Project>(`/projects/${projectId}`),
     update: (projectId: string, payload: Partial<Project>) =>
       request<Project>(`/projects/${projectId}`, { method: "PATCH", body: payload }),

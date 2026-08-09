@@ -3,6 +3,7 @@
 /** Одна реплика диалога: пользователя или Alex. */
 
 import { AlertTriangle, Paperclip, User as UserIcon } from "lucide-react";
+import { memo } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -10,10 +11,19 @@ import { ArtifactCard } from "@/components/chat/artifact-card";
 import { Timeline } from "@/components/chat/timeline";
 import { AgentAvatar } from "@/components/ui/agent-avatar";
 import { Badge } from "@/components/ui/badge";
+import { ALEX_KEY, useAgentProfile } from "@/hooks/use-agent-profile";
 import type { Message, TimelineNode } from "@/lib/types";
 import { cn, formatCost, formatRelative } from "@/lib/utils";
 
-export function MessageItem({
+/**
+ * Реплика перерисовывается только когда меняется она сама.
+ *
+ * Во время потока дельты приходят по несколько раз в секунду, и без этого
+ * каждая из них перерисовывала бы всю историю диалога — вместе с разметкой
+ * markdown в каждом прошлом ответе. Мемоизация оставляет работу только
+ * тому сообщению, которое сейчас пишется.
+ */
+export const MessageItem = memo(function MessageItem({
   message,
   timeline,
   streaming = false,
@@ -30,7 +40,7 @@ export function MessageItem({
     return <UserMessage message={message} />;
   }
   return <AssistantMessage message={message} timeline={timeline} streaming={streaming} />;
-}
+});
 
 function UserMessage({ message }: { message: Message }) {
   return (
@@ -56,8 +66,8 @@ function UserMessage({ message }: { message: Message }) {
         </p>
       </div>
 
-      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-border bg-rm-gray-1 text-muted-foreground">
-        <UserIcon className="h-4 w-4" />
+      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-border bg-rm-gray-1 text-muted-foreground">
+        <UserIcon className="h-5 w-5" />
       </div>
     </div>
   );
@@ -72,6 +82,9 @@ function AssistantMessage({
   timeline?: TimelineNode[];
   streaming: boolean;
 }) {
+  // Аватарка Alex живёт в каталоге агентов, а не в сообщении: платформа
+  // меняет её в админке, и старые ответы не должны показывать старое лицо.
+  const alex = useAgentProfile(ALEX_KEY);
   const nodes = timeline?.length ? timeline : message.timeline;
   const failed = message.status === "failed";
   // Артефакты и текст ответа входят в пайплайн. Плоское содержимое остаётся
@@ -80,11 +93,17 @@ function AssistantMessage({
 
   return (
     <div className="flex gap-3 py-3 animate-fade-in">
-      <AgentAvatar name="Alex" thinking={streaming} accentColor="#ffcc00" />
+      <AgentAvatar
+        name={alex?.name ?? "Alex"}
+        avatarUrl={alex?.avatar_url}
+        thinkingUrl={alex?.avatar_thinking_url}
+        thinking={streaming}
+        accentColor={alex?.accent_color ?? "#ffcc00"}
+      />
 
       <div className="min-w-0 flex-1">
         <div className="mb-1 flex items-center gap-2">
-          <span className="h5 text-foreground">Alex</span>
+          <span className="h5 text-foreground">{alex?.name ?? "Alex"}</span>
           {message.meta.agents_used && message.meta.agents_used.length > 0 ? (
             <Badge variant="violet-subtle" size="sm">
               {message.meta.agents_used.length} агент

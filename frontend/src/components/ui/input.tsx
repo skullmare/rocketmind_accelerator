@@ -35,18 +35,6 @@ export const Textarea = React.forwardRef<
 Textarea.displayName = "Textarea";
 
 /**
- * Выпадающий список. Нативный `<select>`, приведённый к тем же токенам,
- * что Input, — форма не должна распадаться на разные визуальные системы.
- */
-export const Select = React.forwardRef<
-  HTMLSelectElement,
-  React.SelectHTMLAttributes<HTMLSelectElement>
->(({ className, ...props }, ref) => (
-  <select ref={ref} className={cn(fieldBase, "h-10 px-4 text-14", className)} {...props} />
-));
-Select.displayName = "Select";
-
-/**
  * Подпись к полю — категория Label: Loos Condensed, uppercase,
  * tracking 0.08em, цвет `--muted-foreground` (структура поля из раздела 6.2).
  */

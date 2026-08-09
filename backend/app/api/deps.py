@@ -118,10 +118,9 @@ def get_transfer_service(session: DBDep) -> TransferService:
 def get_company_service(
     session: DBDep,
     access: Annotated[AccessService, Depends(get_access_service)],
-    settings: SettingsDep,
     storage: StorageDep,
 ) -> CompanyService:
-    return CompanyService(session, access, settings, storage)
+    return CompanyService(session, access, storage)
 
 
 def get_profile_service(session: DBDep) -> UserProfileService:

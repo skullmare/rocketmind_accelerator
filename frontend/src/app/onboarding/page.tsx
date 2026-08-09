@@ -14,8 +14,11 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
-import { Input, Label, Select, Textarea } from "@/components/ui/input";
+import { Input, Label, Textarea } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import { api, ApiError } from "@/lib/api";
+import { INDUSTRY_OPTIONS, STAGE_OPTIONS } from "@/lib/company-options";
+import { saveDraft } from "@/lib/draft";
 import { useSession } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
@@ -24,27 +27,6 @@ const STEPS = [
   { key: "profile", title: "О вас", icon: UserRound },
   { key: "project", title: "Первый проект", icon: Rocket },
 ] as const;
-
-const INDUSTRIES = [
-  "Технологии / SaaS",
-  "Розничная торговля",
-  "Услуги B2B",
-  "Производство",
-  "Образование",
-  "Медицина",
-  "Финансы",
-  "Общественное питание",
-  "Строительство",
-  "Другое",
-];
-
-const STAGES = [
-  "Только идея",
-  "Прототип / MVP",
-  "Первые продажи",
-  "Стабильная выручка",
-  "Масштабирование",
-];
 
 export default function OnboardingPage() {
   const router = useRouter();
@@ -121,6 +103,14 @@ export default function OnboardingPage() {
       });
       await api.auth.completeOnboarding();
       setCompanies(await api.companies.list());
+
+      // Проект создан, но задача не запущена: у новой компании нулевой
+      // баланс. Онбординг на этом не останавливается — человек попадает
+      // в рабочий чат, а набранный текст переезжает в поле ввода.
+      if (created.first_message_error) {
+        saveDraft(created.id, project.first_message.trim());
+        toast.warning(created.first_message_error);
+      }
       router.replace(`/projects/${created.id}`);
     } catch (error) {
       toast.error(error instanceof ApiError ? error.message : "Не удалось создать проект");
@@ -200,17 +190,11 @@ export default function OnboardingPage() {
                     <Select
                       id="industry"
                       value={company.industry}
-                      onChange={(event) =>
-                        setCompany({ ...company, industry: event.target.value })
-                      }
-                    >
-                      <option value="">Не указана</option>
-                      {INDUSTRIES.map((item) => (
-                        <option key={item} value={item}>
-                          {item}
-                        </option>
-                      ))}
-                    </Select>
+                      onValueChange={(industry) => setCompany({ ...company, industry })}
+                      options={INDUSTRY_OPTIONS}
+                      emptyOption="Не указана"
+                      placeholder="Не указана"
+                    />
                   </div>
 
                   <div>
@@ -218,15 +202,11 @@ export default function OnboardingPage() {
                     <Select
                       id="stage"
                       value={company.stage}
-                      onChange={(event) => setCompany({ ...company, stage: event.target.value })}
-                    >
-                      <option value="">Не указана</option>
-                      {STAGES.map((item) => (
-                        <option key={item} value={item}>
-                          {item}
-                        </option>
-                      ))}
-                    </Select>
+                      onValueChange={(stage) => setCompany({ ...company, stage })}
+                      options={STAGE_OPTIONS}
+                      emptyOption="Не указана"
+                      placeholder="Не указана"
+                    />
                   </div>
                 </div>
 

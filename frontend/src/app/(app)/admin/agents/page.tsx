@@ -20,7 +20,8 @@ import { AgentAvatar } from "@/components/ui/agent-avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Input, Label, Select, Textarea } from "@/components/ui/input";
+import { Input, Label, Textarea } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import type { AdminAgent } from "@/lib/types";
@@ -288,18 +289,18 @@ export default function AdminAgentsPage() {
                   <Select
                     id="agent-model"
                     value={draft.model_id ?? selected.model_id ?? ""}
-                    onChange={(event) =>
-                      setDraft({ ...draft, model_id: event.target.value || null })
+                    onValueChange={(modelId) =>
+                      setDraft({ ...draft, model_id: modelId || null })
                     }
-                  >
-                    <option value="">Модель по умолчанию</option>
-                    {models.data?.map((model) => (
-                      <option key={model.id} value={model.id}>
-                        {model.display_name}
-                        {model.is_default ? " (по умолчанию)" : ""}
-                      </option>
-                    ))}
-                  </Select>
+                    emptyOption="Модель по умолчанию"
+                    placeholder="Модель по умолчанию"
+                    options={(models.data ?? []).map((model) => ({
+                      value: model.id,
+                      label: model.is_default
+                        ? `${model.display_name} (по умолчанию)`
+                        : model.display_name,
+                    }))}
+                  />
                 </div>
 
                 <div>
@@ -580,14 +581,9 @@ function NewAgentForm({
           <Select
             id="new-agent-category"
             value={value.category}
-            onChange={(event) => onChange({ ...value, category: event.target.value })}
-          >
-            {CATEGORIES.map((category) => (
-              <option key={category.value} value={category.value}>
-                {category.label}
-              </option>
-            ))}
-          </Select>
+            onValueChange={(category) => onChange({ ...value, category })}
+            options={CATEGORIES.map((category) => ({ ...category }))}
+          />
         </div>
       </div>
 
@@ -631,15 +627,11 @@ function NewAgentForm({
         <Select
           id="new-agent-model"
           value={value.model_id}
-          onChange={(event) => onChange({ ...value, model_id: event.target.value })}
-        >
-          <option value="">Модель по умолчанию</option>
-          {models.map((model) => (
-            <option key={model.id} value={model.id}>
-              {model.label}
-            </option>
-          ))}
-        </Select>
+          onValueChange={(model_id) => onChange({ ...value, model_id })}
+          emptyOption="Модель по умолчанию"
+          placeholder="Модель по умолчанию"
+          options={models.map((model) => ({ value: model.id, label: model.label }))}
+        />
       </div>
 
       <div className="flex items-center gap-3 border-t border-border pt-4">
