@@ -5,8 +5,12 @@
  *
  * Состояние собирается из двух источников:
  *   * история диалога — обычные HTTP-запросы (React Query);
- *   * текущий ход — поток SSE, который наполняет ответ Alex, план работы,
- *     активность агентов и артефакты в реальном времени.
+ *   * текущий ход — поток SSE, из которого собирается пайплайн работы:
+ *     текст Alex, вызовы инструментов и работа вызванных агентов.
+ *
+ * Пайплайн живёт внутри сообщения ассистента и никуда не исчезает после
+ * завершения хода: сервер сохраняет его вместе с ответом, поэтому историю
+ * можно пересматривать целиком — с раскрытием любого вызова.
  *
  * При перезагрузке страницы во время работы Alex экран восстанавливается:
  * `activeRun` возвращает незавершённый ход, и подписка открывается заново
@@ -14,23 +18,22 @@
  */
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, MessageSquare, Sparkles } from "lucide-react";
+import { AlertTriangle, ArrowDown, MessageSquare, Sparkles } from "lucide-react";
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
-import { AgentActivityPanel } from "@/components/chat/agent-activity-panel";
 import { Composer } from "@/components/chat/composer";
 import { MessageItem } from "@/components/chat/message-item";
-import { PlanPanel } from "@/components/chat/plan-panel";
 import { StatusLine } from "@/components/chat/status-line";
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useRunStream } from "@/hooks/use-run-stream";
+import { useStickToBottom } from "@/hooks/use-stick-to-bottom";
 import { api } from "@/lib/api";
-import type { Message } from "@/lib/types";
-import { formatCost } from "@/lib/utils";
+import type { Message, TimelineNode } from "@/lib/types";
+import { cn, formatCost } from "@/lib/utils";
 
 const SUGGESTIONS = [
   "Проанализируй рынок и конкурентов в моей нише",
@@ -39,15 +42,16 @@ const SUGGESTIONS = [
   "Составь маркетинговую стратегию с бюджетом",
 ];
 
+const TERMINAL_STATUSES = ["completed", "failed", "cancelled"];
+
 export default function ProjectChatPage() {
   const params = useParams<{ projectId: string }>();
   const projectId = params.projectId;
   const queryClient = useQueryClient();
 
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const pinnedToBottom = useRef(true);
+  const { containerRef, contentRef, pinned, ready, onScroll, jumpToBottom, scrollToBottom } =
+    useStickToBottom();
 
   const project = useQuery({
     queryKey: ["project", projectId],
@@ -76,71 +80,78 @@ export default function ProjectChatPage() {
   }
 
   const stream = useRunStream(activeRunId);
+  const settled = TERMINAL_STATUSES.includes(stream.status);
+  const isWorking = Boolean(activeRunId) && !settled;
+
+  // Сохранённый ответ на этот ход, если история его уже вернула.
+  const savedAnswer = (messages.data ?? []).find((message) => message.id === stream.messageId);
+
+  // Ход отпускается только после того, как сервер отдал сохранённый пайплайн.
+  // Сохранение происходит уже после события о завершении, и без этой проверки
+  // пайплайн на мгновение исчезал бы с экрана.
+  if (activeRunId && settled && savedAnswer && savedAnswer.timeline.length > 0) {
+    setActiveRunId(null);
+  }
 
   // Когда ход завершился — перечитываем историю, чтобы получить
   // финальное сообщение со всеми артефактами и метаданными.
   useEffect(() => {
-    if (!activeRunId) return;
-    if (["completed", "failed", "cancelled"].includes(stream.status)) {
-      const timer = setTimeout(() => {
-        void queryClient.invalidateQueries({ queryKey: ["messages", projectId] });
-        void queryClient.invalidateQueries({ queryKey: ["projects"] });
-        setActiveRunId(null);
-      }, 400);
-      return () => clearTimeout(timer);
-    }
-  }, [stream.status, activeRunId, projectId, queryClient]);
+    if (!activeRunId || !settled) return;
+    const timer = setTimeout(() => {
+      void queryClient.invalidateQueries({ queryKey: ["messages", projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["projects"] });
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [settled, activeRunId, projectId, queryClient]);
 
-  // Автопрокрутка вниз, пока пользователь сам не отлистал вверх.
-  useEffect(() => {
-    if (pinnedToBottom.current) {
-      bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-    }
-  }, [messages.data, stream.content, stream.agents, stream.plan]);
-
-  const handleScroll = useCallback(() => {
-    const element = scrollRef.current;
-    if (!element) return;
-    const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
-    pinnedToBottom.current = distance < 120;
-  }, []);
+  // Первый показ истории: сразу у последнего сообщения, без прокрутки на глазах.
+  useLayoutEffect(() => {
+    if (!messages.isLoading) jumpToBottom();
+  }, [messages.isLoading, projectId, jumpToBottom]);
 
   const sendMessage = useCallback(
     async (content: string, attachmentIds: string[]) => {
       const { run_id } = await api.chat.send(projectId, content, attachmentIds);
-      pinnedToBottom.current = true;
       await queryClient.invalidateQueries({ queryKey: ["messages", projectId] });
       setActiveRunId(run_id);
+      jumpToBottom();
     },
-    [projectId, queryClient],
+    [projectId, queryClient, jumpToBottom],
   );
 
-  const isWorking = Boolean(activeRunId) && !["completed", "failed", "cancelled"].includes(stream.status);
-
-  // Пока идёт ход, placeholder-сообщение Alex наполняется из потока.
+  // Пока идёт ход, сообщение Alex наполняется из потока. Плейсхолдер нужен
+  // только до того, как сервер отдаст сохранённое сообщение.
   const renderedMessages: Message[] = useMemo(() => {
     const history = messages.data ?? [];
     if (!isWorking || !stream.messageId) return history;
-
-    const alreadyPresent = history.some((message) => message.id === stream.messageId);
-    if (alreadyPresent) return history;
+    if (history.some((message) => message.id === stream.messageId)) return history;
 
     return [
       ...history,
       {
         id: stream.messageId,
         role: "assistant",
-        content: stream.content,
+        content: "",
         status: "streaming",
         position: Number.MAX_SAFE_INTEGER,
         attachments: [],
-        artifacts: stream.artifacts,
+        artifacts: [],
+        timeline: [],
         meta: {},
         run_id: activeRunId,
         created_at: new Date().toISOString(),
       },
     ];
-  }, [messages.data, isWorking, stream.messageId, stream.content, stream.artifacts, activeRunId]);
+  }, [messages.data, isWorking, stream.messageId, activeRunId]);
+
+  /**
+   * Пайплайн сообщения: пока сервер не отдал сохранённый — показываем
+   * собранный из потока событий. Оба источника дают одинаковую структуру.
+   */
+  const pipelineFor = (message: Message): TimelineNode[] | undefined => {
+    if (message.id !== stream.messageId || message.timeline.length > 0) return undefined;
+    return stream.timeline;
+  };
 
   if (project.isLoading) {
     return (
@@ -179,80 +190,86 @@ export default function ProjectChatPage() {
       </header>
 
       {/* Лента диалога */}
-      <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-3xl px-6 py-4">
-          {messages.isLoading ? (
-            <div className="space-y-4">
-              <Skeleton className="h-16 w-2/3" />
-              <Skeleton className="h-24 w-full" />
-            </div>
-          ) : renderedMessages.length === 0 ? (
-            <EmptyState
-              icon={MessageSquare}
-              title="Начните разговор с Alex"
-              description="Опишите задачу, проблему или цель своими словами. Alex разберётся и при необходимости подключит нужных специалистов."
-              action={
-                <div className="grid w-full max-w-lg gap-2">
-                  {SUGGESTIONS.map((suggestion) => (
-                    <button
-                      key={suggestion}
-                      type="button"
-                      onClick={() => void sendMessage(suggestion, [])}
-                      className="flex items-center gap-2.5 rounded-xl border border-ink-200 px-4 py-3 text-left text-sm transition-colors hover:border-brand hover:bg-brand-50/50 dark:border-ink-800 dark:hover:bg-brand-900/10"
-                    >
-                      <Sparkles className="h-4 w-4 shrink-0 text-brand-600" />
-                      {suggestion}
-                    </button>
-                  ))}
-                </div>
-              }
-            />
-          ) : (
-            <>
-              {renderedMessages.map((message) => (
-                <div key={message.id}>
-                  <MessageItem
-                    message={message}
-                    streamingContent={
-                      message.id === stream.messageId && isWorking ? stream.content : undefined
-                    }
-                  />
-
-                  {/* Процесс работы показывается под текущим ответом Alex. */}
-                  {message.id === stream.messageId && isWorking ? (
-                    <div className="ml-12">
-                      <PlanPanel items={stream.plan} />
-                      <AgentActivityPanel agents={stream.agents} />
-                    </div>
-                  ) : null}
-                </div>
-              ))}
-
-              {isWorking && !stream.content ? (
-                <div className="ml-1">
-                  <PlanPanel items={stream.plan} />
-                  <AgentActivityPanel agents={stream.agents} />
-                  <StatusLine text={stream.statusLine} onCancel={() => void stream.cancel()} />
-                </div>
-              ) : null}
-
-              {isWorking && stream.content ? (
-                <div className="ml-12">
-                  <StatusLine text={stream.statusLine} onCancel={() => void stream.cancel()} />
-                </div>
-              ) : null}
-            </>
+      <div className="relative min-h-0 flex-1">
+        <div
+          ref={containerRef}
+          onScroll={onScroll}
+          className={cn(
+            "h-full overflow-y-auto transition-opacity",
+            // Пока позиция не установлена, лента скрыта: иначе на долю секунды
+            // видно её верх и последующий прыжок вниз. Скелетон загрузки
+            // прятать не нужно — прокручивать в нём нечего.
+            ready || messages.isLoading ? "opacity-100" : "opacity-0",
           )}
+          // Браузерная «якорная» прокрутка мешает: она пытается удерживать
+          // позицию сама и конфликтует с нашим удержанием низа.
+          style={{ overflowAnchor: "none" }}
+        >
+          <div ref={contentRef} className="mx-auto max-w-3xl px-6 py-4">
+            {messages.isLoading ? (
+              <div className="space-y-4">
+                <Skeleton className="h-16 w-2/3" />
+                <Skeleton className="h-24 w-full" />
+              </div>
+            ) : renderedMessages.length === 0 ? (
+              <EmptyState
+                icon={MessageSquare}
+                title="Начните разговор с Alex"
+                description="Опишите задачу, проблему или цель своими словами. Alex разберётся и при необходимости подключит нужных специалистов."
+                action={
+                  <div className="grid w-full max-w-lg gap-2">
+                    {SUGGESTIONS.map((suggestion) => (
+                      <button
+                        key={suggestion}
+                        type="button"
+                        onClick={() => void sendMessage(suggestion, [])}
+                        className="flex items-center gap-2.5 rounded-xl border border-ink-200 px-4 py-3 text-left text-sm transition-colors hover:border-brand hover:bg-brand-50/50 dark:border-ink-800 dark:hover:bg-brand-900/10"
+                      >
+                        <Sparkles className="h-4 w-4 shrink-0 text-brand-600" />
+                        {suggestion}
+                      </button>
+                    ))}
+                  </div>
+                }
+              />
+            ) : (
+              renderedMessages.map((message) => (
+                <MessageItem
+                  key={message.id}
+                  message={message}
+                  timeline={pipelineFor(message)}
+                  streaming={message.id === stream.messageId && isWorking}
+                />
+              ))
+            )}
 
-          {stream.error ? (
-            <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900/50 dark:bg-amber-900/20 dark:text-amber-200">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              {stream.error}
-            </div>
-          ) : null}
+            {/* Что система делает прямо сейчас + возможность остановить ход. */}
+            {isWorking ? (
+              <div className="ml-12">
+                <StatusLine text={stream.statusLine} onCancel={() => void stream.cancel()} />
+              </div>
+            ) : null}
 
-          <div ref={bottomRef} className="h-2" />
+            {stream.error ? (
+              <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900/50 dark:bg-amber-900/20 dark:text-amber-200">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                {stream.error}
+              </div>
+            ) : null}
+          </div>
         </div>
+
+        {/* Возврат к последнему сообщению, если пользователь отлистал вверх. */}
+        {ready && !pinned ? (
+          <button
+            type="button"
+            onClick={scrollToBottom}
+            aria-label="К последнему сообщению"
+            className="absolute bottom-4 left-1/2 flex h-9 w-9 -translate-x-1/2 items-center justify-center rounded-full border border-ink-200 bg-white text-ink-600 shadow-lg transition-colors hover:text-ink-900 dark:border-ink-700 dark:bg-ink-900 dark:text-ink-300 dark:hover:text-white"
+          >
+            <ArrowDown className="h-4 w-4" />
+          </button>
+        ) : null}
       </div>
 
       {/* Ввод */}

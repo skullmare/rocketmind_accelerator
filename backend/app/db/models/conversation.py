@@ -81,6 +81,11 @@ class Message(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     attachments: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
     # Сгенерированные артефакты ответа: [{"file_id": ..., "kind": "pdf", "title": ...}]
     artifacts: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    # Пайплайн хода: чередование текста Alex, вызовов инструментов и работы
+    # вызванных агентов (см. `app/ai/events/timeline.py`). Сохраняется по
+    # завершении хода, чтобы историю можно было пересматривать целиком —
+    # события в `run_events` для этого пришлось бы сворачивать при каждом показе.
+    timeline: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]", nullable=False)
     # Служебные пометки для UI (какие агенты работали, сколько стоил ход).
     meta: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
 

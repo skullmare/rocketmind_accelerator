@@ -86,6 +86,8 @@ export interface Message {
   position: number;
   attachments: Attachment[];
   artifacts: Artifact[];
+  /** Пайплайн хода: текст, вызовы инструментов и работа агентов по порядку. */
+  timeline: TimelineNode[];
   meta: {
     agents_used?: string[];
     cost_usd?: number;
@@ -217,27 +219,83 @@ export interface RunEvent {
   ts: string;
 }
 
-/** Состояние одного работающего агента для панели активности. */
-export interface AgentActivity {
-  stepKey: string;
-  agentKey: string;
-  agentName: string;
-  objective: string;
-  status: "running" | "completed" | "failed" | "skipped";
-  summary?: string;
-  durationSeconds?: number;
-  tools: ToolActivity[];
-  startedAt: number;
+// --- Пайплайн хода ----------------------------------------------------------
+//
+// Узлы строятся свёрткой событий (`lib/timeline.ts`) во время работы Alex и
+// приходят в том же виде с сервера для завершённых ходов. Поля именуются
+// как в JSON бэкенда (`snake_case`), чтобы обе стороны описывали одну
+// структуру без слоя перевода.
+
+export type ToolNodeStatus = "running" | "ok" | "failed" | "timeout" | "interrupted";
+export type AgentNodeStatus =
+  | "running"
+  | "completed"
+  | "failed"
+  | "skipped"
+  | "interrupted";
+
+export interface TextNode {
+  kind: "text";
+  id: string;
+  text: string;
 }
 
-export interface ToolActivity {
-  toolKey: string;
-  toolName: string;
-  status: "running" | "ok" | "failed" | "timeout";
-  query?: string;
-  summary?: string;
-  sources?: { title: string; url: string }[];
+export interface ToolNode {
+  kind: "tool";
+  id: string;
+  call_id: string;
+  tool_key: string;
+  tool_name: string;
+  status: ToolNodeStatus;
+  /** Безопасная для показа часть аргументов вызова. */
+  input: Record<string, string | undefined>;
+  summary: string;
+  sources: { title: string; url: string }[];
+  duration_seconds: number | null;
 }
+
+export interface AgentNode {
+  kind: "agent";
+  id: string;
+  step_key: string;
+  agent_key: string;
+  agent_name: string;
+  objective: string;
+  status: AgentNodeStatus;
+  summary: string;
+  highlights: string[];
+  progress: string;
+  duration_seconds: number | null;
+  avatar_url: string | null;
+  children: ToolNode[];
+}
+
+export interface PlanNode {
+  kind: "plan";
+  id: string;
+  items: PlanItem[];
+  note: string;
+}
+
+export interface ArtifactNode {
+  kind: "artifact";
+  id: string;
+  artifact: Artifact;
+}
+
+export interface ErrorNode {
+  kind: "error";
+  id: string;
+  message: string;
+}
+
+export type TimelineNode =
+  | TextNode
+  | ToolNode
+  | AgentNode
+  | PlanNode
+  | ArtifactNode
+  | ErrorNode;
 
 /** Агент в админ-панели: полная конфигурация вместе со связями. */
 export interface AdminAgent {

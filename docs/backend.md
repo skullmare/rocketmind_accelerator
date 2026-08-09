@@ -33,7 +33,7 @@ backend/app/
 │   ├── agents/             рантайм агентов, память, guardrails, каталог
 │   ├── tools/              инструменты агентов
 │   ├── orchestration/      диалоговый движок, план, исполнитель, бюджет
-│   └── events/             типы событий, шина, публикатор
+│   └── events/             типы событий, шина, публикатор, пайплайн хода
 ├── knowledge/              chunking, извлечение текста, vector store, ingestion
 ├── storage/                S3, валидация файлов
 ├── billing/                тарифы, квоты, учёт потребления
@@ -67,7 +67,7 @@ routes → services → {models, ai, storage, knowledge, billing}
 | `companies` | Компании (арендаторы) | `slug`, `industry`, `stage`, `context` |
 | `company_members` | Членство и роль | `role`, `position` |
 | `projects` | Проекты = чаты | `name`, `goal`, `status` |
-| `messages` | Реплики диалога | `role`, `content`, `position`, `attachments`, `artifacts` |
+| `messages` | Реплики диалога | `role`, `content`, `position`, `attachments`, `artifacts`, `timeline` |
 | `conversation_summaries` | Свёртка старой истории | `covers_up_to_position`, `facts` |
 | `runs` | Ход Alex | `status`, `plan`, `cost_usd`, `last_event_seq` |
 | `run_steps` | Делегирования агентам | `agent_key`, `objective`, `status`, `wave` |
@@ -180,6 +180,7 @@ POST /projects/{id}/messages
                                               │  ├─ ConversationEngine.run_turn()
                                               │  │    стриминг + инструменты + агенты
                                               │  ├─ сохраняет ответ и артефакты
+                                              │  ├─ сохраняет пайплайн хода
                                               │  ├─ учитывает потребление
                                               │  └─ свёртка истории, заголовок проекта
                                               ▼
@@ -188,6 +189,19 @@ POST /projects/{id}/messages
 
 Потребление учитывается в `finally`: расходы уже понесены и должны попасть
 в биллинг даже при ошибке или отмене.
+
+### Пайплайн хода
+
+По завершении хода события из `run_events` сворачиваются в дерево
+(`app/ai/events/timeline.py`) и сохраняются в `messages.timeline`: текст Alex,
+вызовы инструментов и работа вызванных агентов в порядке их выполнения.
+Правила свёртки и их зеркало в браузере описаны в
+[architecture.md §7](architecture.md#7-событийная-архитектура-и-sse).
+
+Свёртка выполняется в том же `finally`, что и учёт потребления: пайплайн
+нужен и при отмене, и при ошибке — пользователь должен видеть, до какого места
+дошла работа. Сбой сохранения не роняет ход: ответ уже сформирован, а клиент
+покажет пайплайн, собранный из потока событий.
 
 ---
 

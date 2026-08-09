@@ -109,11 +109,22 @@ ALLOWED_PAYLOAD_FIELDS: dict[EventType, frozenset[str]] = {
     EventType.agent_finished: frozenset(
         {"step_key", "agent_key", "status", "duration_seconds", "tool_calls"}
     ),
+    # `call_id` — идентификатор конкретного вызова. Без него два одновременных
+    # вызова одного инструмента невозможно различить, и UI дублирует карточки.
     EventType.tool_started: frozenset(
-        {"step_key", "agent_key", "tool_key", "tool_name", "display_input"}
+        {"call_id", "step_key", "agent_key", "tool_key", "tool_name", "display_input"}
     ),
     EventType.tool_finished: frozenset(
-        {"step_key", "agent_key", "tool_key", "status", "summary", "sources", "duration_seconds"}
+        {
+            "call_id",
+            "step_key",
+            "agent_key",
+            "tool_key",
+            "status",
+            "summary",
+            "sources",
+            "duration_seconds",
+        }
     ),
     EventType.knowledge_searched: frozenset(
         {"step_key", "agent_key", "query", "matches", "knowledge_base"}

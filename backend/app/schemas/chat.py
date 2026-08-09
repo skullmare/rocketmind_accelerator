@@ -39,6 +39,8 @@ class MessageOut(APIModel):
     position: int
     attachments: list[dict[str, Any]] = Field(default_factory=list)
     artifacts: list[dict[str, Any]] = Field(default_factory=list)
+    #: Пайплайн хода: текст, вызовы инструментов и работа агентов по порядку.
+    timeline: list[dict[str, Any]] = Field(default_factory=list)
     meta: dict[str, Any] = Field(default_factory=dict)
     run_id: uuid.UUID | None = None
     created_at: datetime

@@ -242,10 +242,15 @@ class ConversationEngine:
             messages.extend(tool_messages)
         else:
             log.warning("turn_iterations_exhausted", run_id=str(run.id))
-            segments.append(
+            notice = (
                 "\n\nЯ дошёл до лимита действий в этом ходе. Скажите, продолжить ли работу — "
                 "и я двинусь дальше с того места, где остановился."
             )
+            # Отправляем как дельту, а не только в итоговый текст: пользователь
+            # должен увидеть причину остановки сразу, и она должна остаться
+            # в пайплайне хода.
+            await self._flush_delta(assistant_message.id, notice)
+            segments.append(notice)
 
         content, findings = scan_agent_output("\n\n".join(segments).strip())
         if findings:
@@ -477,6 +482,7 @@ class ConversationEngine:
             await self._publisher.emit(
                 EventType.tool_started,
                 {
+                    "call_id": call.id,
                     "agent_key": "alex",
                     "tool_key": call.name,
                     "tool_name": tool.name,
@@ -493,9 +499,7 @@ class ConversationEngine:
             )
         except TimeoutError:
             if emit_tool_events:
-                await self._emit_tool_finished(
-                    call.name, "timeout", "Превышено время ожидания", started
-                )
+                await self._emit_tool_finished(call, "timeout", "Превышено время ожидания", started)
             return "Инструмент не ответил вовремя."
 
         if result.cost_usd:
@@ -503,7 +507,7 @@ class ConversationEngine:
 
         if emit_tool_events:
             await self._emit_tool_finished(
-                call.name,
+                call,
                 "ok" if result.success else "failed",
                 result.summary,
                 started,
@@ -513,7 +517,7 @@ class ConversationEngine:
 
     async def _emit_tool_finished(
         self,
-        tool_key: str,
+        call: ToolCall,
         status: str,
         summary: str,
         started: float,
@@ -523,8 +527,9 @@ class ConversationEngine:
         await self._publisher.emit(
             EventType.tool_finished,
             {
+                "call_id": call.id,
                 "agent_key": "alex",
-                "tool_key": tool_key,
+                "tool_key": call.name,
                 "status": status,
                 "summary": summary,
                 "sources": sources or [],
@@ -644,6 +649,19 @@ class ConversationEngine:
             await self._session.flush()
 
             duration = round(time.monotonic() - started, 2)
+            # Результат публикуется отдельным событием: в таймлайне это то, что
+            # агент «сказал» — резюме и ключевые выводы, а не факт завершения.
+            await self._publisher.emit(
+                EventType.agent_result,
+                {
+                    "step_key": step_key,
+                    "agent_key": definition.key,
+                    "summary": outcome.summary,
+                    "highlights": outcome.highlights,
+                },
+                step_key=step_key,
+                agent_key=definition.key,
+            )
             await self._publisher.emit(
                 EventType.delegation_finished,
                 {
