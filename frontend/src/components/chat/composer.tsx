@@ -16,6 +16,7 @@ import { ArrowUp, FolderOpen, Loader2, Paperclip, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import { api, ApiError } from "@/lib/api";
 import type { StoredFile } from "@/lib/types";
 import { cn, formatBytes, formatRelative } from "@/lib/utils";
@@ -40,6 +41,7 @@ export function Composer({
   onError: (message: string) => void;
 }) {
   const [value, setValue] = useState(initialValue);
+  const wide = useMediaQuery("(min-width: 640px)");
 
   const [attachments, setAttachments] = useState<StoredFile[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -219,7 +221,7 @@ export function Composer({
         </div>
       ) : null}
 
-      <div className="flex items-end gap-2">
+      <div className="flex items-end gap-1 sm:gap-2">
         <input
           ref={fileInputRef}
           type="file"
@@ -265,12 +267,17 @@ export function Composer({
           onKeyDown={handleKeyDown}
           rows={1}
           disabled={disabled}
+          // Подсказка про перетаскивание — только на широком экране: на
+          // телефоне перетаскивать нечем, а длинный плейсхолдер разворачивает
+          // поле ввода на три строки ещё до первого символа.
           placeholder={
             disabled
               ? "Alex работает над предыдущим сообщением…"
-              : "Опишите задачу, цель или проблему. Файлы можно перетащить сюда."
+              : wide
+                ? "Опишите задачу, цель или проблему. Файлы можно перетащить сюда."
+                : "Опишите задачу"
           }
-          className="max-h-[220px] flex-1 resize-none bg-transparent py-2 text-16 leading-body outline-none placeholder:text-muted-foreground disabled:opacity-40"
+          className="max-h-[220px] min-w-0 flex-1 resize-none bg-transparent py-2 text-16 leading-body outline-none placeholder:text-muted-foreground disabled:opacity-40"
         />
 
         <Button size="icon-sm" onClick={submit} disabled={!canSend} aria-label="Отправить">
@@ -278,7 +285,8 @@ export function Composer({
         </Button>
       </div>
 
-      <p className="px-2 pb-1 pt-1.5 font-caption text-10 text-muted-foreground">
+      {/* Подсказка про клавиши — только там, где есть клавиатура. */}
+      <p className="hidden px-2 pb-1 pt-1.5 font-caption text-10 text-muted-foreground sm:block">
         Enter — отправить, Shift+Enter — новая строка
       </p>
     </div>

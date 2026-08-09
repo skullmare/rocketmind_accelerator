@@ -28,6 +28,7 @@ from app.core.errors import ValidationError
 from app.db.models import (
     Agent,
     Company,
+    FilePurpose,
     Project,
     Run,
     Tool,
@@ -556,6 +557,8 @@ async def upload_document(
         data=data,
         filename=upload.filename or "document",
         content_type=upload.content_type or "application/octet-stream",
+        # Только файлы этого назначения потом предлагаются другим базам знаний.
+        purpose=FilePurpose.knowledge_document,
     )
     document = await knowledge.create_document(
         knowledge_base_id=base_id,

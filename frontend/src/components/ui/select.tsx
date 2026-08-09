@@ -13,6 +13,10 @@
  * Пустая строка — не значение: Radix запрещает `value=""` у пункта, а
  * «не выбрано» и так выражается плейсхолдером. Поэтому вариант «ничего не
  * выбрано» задаётся `emptyOption`, а наружу отдаётся всё та же пустая строка.
+ *
+ * Длинные подписи обрезаются многоточием и в поле, и в списке. Ключи моделей
+ * OpenRouter бывают длиннее любого разумного поля; перенос по строкам ломал
+ * бы высоту строк и превращал ровный список в лесенку.
  */
 
 import * as SelectPrimitive from "@radix-ui/react-select";
@@ -72,7 +76,9 @@ export function Select({
           className,
         )}
       >
-        <SelectPrimitive.Value placeholder={placeholder} />
+        <span className="min-w-0 flex-1 truncate text-left">
+          <SelectPrimitive.Value placeholder={placeholder} />
+        </span>
         <SelectPrimitive.Icon asChild>
           <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-fast ease-standard" />
         </SelectPrimitive.Icon>
@@ -83,7 +89,9 @@ export function Select({
           position="popper"
           sideOffset={4}
           className={cn(
-            "z-50 max-h-72 min-w-[var(--radix-select-trigger-width)] overflow-hidden",
+            // Ширина списка равна ширине поля: иначе длинный ключ модели
+            // растягивал бы выпадашку шире формы.
+            "z-50 max-h-72 w-[var(--radix-select-trigger-width)] overflow-hidden",
             "rounded-lg border border-border bg-popover text-popover-foreground",
             "data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95",
             "data-[state=closed]:animate-out data-[state=closed]:fade-out-0",
@@ -112,9 +120,10 @@ function Item({ value, label, disabled }: { value: string; label: string; disabl
     <SelectPrimitive.Item
       value={value}
       disabled={disabled}
+      title={label}
       className={cn(
         "relative flex cursor-pointer select-none items-center gap-2 rounded-sm py-1.5 pl-7 pr-3 text-14",
-        "outline-none transition-colors duration-fast ease-standard",
+        "overflow-hidden outline-none transition-colors duration-fast ease-standard",
         "data-[highlighted]:bg-rm-gray-1 data-[state=checked]:font-medium",
         "data-[disabled]:pointer-events-none data-[disabled]:opacity-40",
       )}
@@ -122,7 +131,11 @@ function Item({ value, label, disabled }: { value: string; label: string; disabl
       <SelectPrimitive.ItemIndicator className="absolute left-2 flex items-center">
         <Check className="h-3.5 w-3.5 text-foreground" />
       </SelectPrimitive.ItemIndicator>
-      <SelectPrimitive.ItemText>{label}</SelectPrimitive.ItemText>
+      {/* Полное название остаётся в подсказке: обрезанный ключ модели без
+          неё не прочитать. */}
+      <SelectPrimitive.ItemText className="min-w-0 flex-1 truncate">
+        {label}
+      </SelectPrimitive.ItemText>
     </SelectPrimitive.Item>
   );
 }

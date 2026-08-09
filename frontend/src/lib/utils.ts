@@ -59,11 +59,6 @@ export function formatRub(amount: number): string {
   })} ₽`;
 }
 
-/** Количество токенов с разделителями разрядов. */
-export function formatTokens(tokens: number): string {
-  return tokens.toLocaleString("ru-RU");
-}
-
 /** Дата и время в местном формате — для журналов биллинга. */
 export function formatDateTime(iso: string): string {
   return new Date(iso).toLocaleString("ru-RU", {

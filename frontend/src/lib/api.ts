@@ -31,6 +31,7 @@ import type {
   PersonalBalance,
   Project,
   ProjectCreated,
+  ProjectStatus,
   ProjectSummary,
   ReusableFile,
   Run,
@@ -252,10 +253,9 @@ export const api = {
   },
 
   projects: {
-    list: (companyId: string, includeArchived = false) =>
-      request<ProjectSummary[]>(
-        `/companies/${companyId}/projects?include_archived=${includeArchived}`,
-      ),
+    /** Проекты компании: активные или архивные — двумя разными списками. */
+    list: (companyId: string, status: ProjectStatus = "active") =>
+      request<ProjectSummary[]>(`/companies/${companyId}/projects?status=${status}`),
     create: (
       companyId: string,
       payload: { name: string; description?: string; goal?: string; first_message?: string },
@@ -364,14 +364,11 @@ export const api = {
         method: "PUT",
         body: { knowledge_base_ids: baseIds },
       }),
+    // Инструменты не заводят из интерфейса: инструмент — это код, а не
+    // запись в таблице. В админке их только включают и выключают.
     tools: () => request<AdminTool[]>("/admin/tools"),
-    toolImplementations: () => request<string[]>("/admin/tools/implementations"),
-    createTool: (payload: Record<string, unknown>) =>
-      request<AdminTool>("/admin/tools", { method: "POST", body: payload }),
     updateTool: (toolId: string, payload: Record<string, unknown>) =>
       request<AdminTool>(`/admin/tools/${toolId}`, { method: "PATCH", body: payload }),
-    deleteTool: (toolId: string) =>
-      request<{ ok: boolean }>(`/admin/tools/${toolId}`, { method: "DELETE" }),
     models: () => request<AdminModel[]>("/admin/models"),
     /** Каталог OpenRouter, отфильтрованный до моделей, пригодных для агентов. */
     modelCatalog: (params: { query?: string; refresh?: boolean } = {}) => {
@@ -392,7 +389,8 @@ export const api = {
     deleteModel: (modelId: string) =>
       request<{ ok: boolean }>(`/admin/models/${modelId}`, { method: "DELETE" }),
     knowledgeBases: () => request<AdminKnowledgeBase[]>("/admin/knowledge-bases"),
-    createKnowledgeBase: (payload: { name: string; slug?: string; description?: string }) =>
+    /** Идентификатор базы строит сервер из названия — клиент его не задаёт. */
+    createKnowledgeBase: (payload: { name: string; description?: string }) =>
       request<AdminKnowledgeBase>("/admin/knowledge-bases", { method: "POST", body: payload }),
     deleteKnowledgeBase: (baseId: string) =>
       request<{ ok: boolean }>(`/admin/knowledge-bases/${baseId}`, { method: "DELETE" }),

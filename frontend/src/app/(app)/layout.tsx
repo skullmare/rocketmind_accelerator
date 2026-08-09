@@ -15,7 +15,9 @@ import { useEffect, useState } from "react";
 import { NoCompanyScreen } from "@/components/layout/no-company";
 import { Sidebar } from "@/components/layout/sidebar";
 import { Button } from "@/components/ui/button";
+import { Logo } from "@/components/ui/logo";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { api } from "@/lib/api";
 import { useSession } from "@/lib/store";
 
@@ -64,10 +66,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   if (!ready || !user) {
     return (
-      <div className="flex min-h-screen">
-        <div className="hidden w-64 border-r border-sidebar-border bg-sidebar lg:block" />
-        <div className="flex-1 space-y-4 p-8">
-          <Skeleton className="h-8 w-64" />
+      <div className="flex min-h-[100dvh]">
+        <div className="hidden w-64 shrink-0 border-r border-sidebar-border bg-sidebar lg:block" />
+        <div className="min-w-0 flex-1 space-y-4 p-4 sm:p-8">
+          <Skeleton className="h-8 w-48 max-w-full" />
           <Skeleton className="h-32 w-full" />
           <Skeleton className="h-32 w-full" />
         </div>
@@ -76,13 +78,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="flex h-screen overflow-hidden">
+    <div className="flex h-[100dvh] overflow-hidden">
       {/* Десктоп */}
-      <div className="hidden lg:block">
+      <div className="hidden w-64 shrink-0 lg:block">
         <Sidebar />
       </div>
 
-      {/* Мобильная навигация поверх контента */}
+      {/* Мобильная навигация поверх контента. Панель уже экрана: край
+          контента остаётся виден, и по нему понятно, куда закрывать. */}
       {mobileOpen ? (
         <div className="fixed inset-0 z-40 lg:hidden">
           <button
@@ -91,14 +94,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             className="absolute inset-0 bg-rm-gray-alpha-600"
             onClick={() => setMobileOpen(false)}
           />
-          <div className="relative h-full w-64">
+          <div className="relative h-full w-64 max-w-[85vw]">
             <Sidebar onNavigate={() => setMobileOpen(false)} />
           </div>
         </div>
       ) : null}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center gap-2 border-b border-border px-4 py-2 lg:hidden">
+        <header className="flex items-center gap-2 border-b border-border px-3 py-2 lg:hidden">
           <Button
             variant="ghost"
             size="icon-sm"
@@ -107,7 +110,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           >
             {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
           </Button>
-          <span className="h5">R-Accelerator</span>
+          <Logo className="h-3.5 w-auto shrink-0 text-foreground" />
+          <span className="h5 truncate">R-Accelerator</span>
+          <ThemeToggle className="ml-auto" />
         </header>
 
         <main className="min-h-0 flex-1 overflow-y-auto">

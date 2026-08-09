@@ -79,6 +79,11 @@ class Message(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     # Прикреплённые файлы: [{"file_id": ..., "filename": ..., "content_type": ...}]
     attachments: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    # Текст, извлечённый из приложенных файлов. Хранится отдельно от `content`
+    # намеренно: модели он нужен, а пользователю — нет. Тот, кто приложил файл,
+    # видит вложение карточкой и не должен читать в своей же реплике
+    # распечатку его содержимого. Заполняется один раз, перед первым ходом.
+    attachments_text: Mapped[str | None] = mapped_column(Text)
     # Сгенерированные артефакты ответа: [{"file_id": ..., "kind": "pdf", "title": ...}]
     artifacts: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
     # Пайплайн хода: чередование текста Alex, вызовов инструментов и работы

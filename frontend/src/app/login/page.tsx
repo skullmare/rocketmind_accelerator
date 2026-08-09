@@ -14,6 +14,7 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
+import { Logo } from "@/components/ui/logo";
 import { api, ApiError } from "@/lib/api";
 import { useSession } from "@/lib/store";
 
@@ -84,13 +85,11 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="flex min-h-screen">
+    <div className="flex min-h-[100dvh]">
       {/* Левая половина — смысловая: что это за продукт. */}
-      <aside className="hidden w-1/2 flex-col justify-between bg-secondary p-12 text-secondary-foreground lg:flex">
+      <aside className="hidden w-1/2 flex-col justify-between bg-secondary p-8 text-secondary-foreground lg:flex xl:p-12">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-10 w-10 items-center justify-center rounded-sm bg-primary font-heading text-18 font-extrabold text-primary-foreground">
-            R
-          </div>
+          <Logo className="h-5 w-auto shrink-0 text-secondary-foreground" />
           <span className="font-heading text-18 font-bold uppercase tracking-[-0.01em]">
             R-Accelerator
           </span>
@@ -125,12 +124,10 @@ export default function LoginPage() {
       </aside>
 
       {/* Правая половина — действие. */}
-      <main className="flex w-full items-center justify-center px-6 lg:w-1/2">
+      <main className="flex w-full items-center justify-center px-4 py-10 sm:px-6 lg:w-1/2 lg:py-0">
         <div className="w-full max-w-sm">
           <div className="mb-8 flex items-center gap-2.5 lg:hidden">
-            <div className="flex h-10 w-10 items-center justify-center rounded-sm bg-primary font-heading text-18 font-extrabold text-primary-foreground">
-              R
-            </div>
+            <Logo className="h-5 w-auto shrink-0 text-foreground" />
             <span className="font-heading text-18 font-bold uppercase tracking-[-0.01em]">
               R-Accelerator
             </span>

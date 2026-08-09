@@ -20,7 +20,7 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
+    <div className="flex flex-col items-center justify-center px-4 py-12 text-center sm:px-6 sm:py-16">
       <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-lg border border-yellow-700 bg-yellow-900 text-yellow-fg-subtle">
         <Icon className="h-6 w-6" />
       </div>

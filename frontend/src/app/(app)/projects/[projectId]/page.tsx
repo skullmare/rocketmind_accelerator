@@ -192,7 +192,7 @@ export default function ProjectChatPage() {
 
   if (project.isLoading) {
     return (
-      <div className="mx-auto max-w-3xl space-y-4 p-8">
+      <div className="mx-auto max-w-3xl space-y-4 p-4 sm:p-8">
         <Skeleton className="h-7 w-56" />
         <Skeleton className="h-24 w-full" />
         <Skeleton className="h-24 w-full" />
@@ -203,7 +203,7 @@ export default function ProjectChatPage() {
   return (
     <div className="flex h-full flex-col">
       {/* Шапка проекта */}
-      <header className="flex items-center justify-between border-b border-border px-6 py-3">
+      <header className="flex items-center justify-between gap-3 border-b border-border px-4 py-3 sm:px-6">
         <div className="min-w-0">
           <h1 className="h5 truncate text-foreground">{project.data?.name}</h1>
           {project.data?.goal ? (
@@ -242,7 +242,7 @@ export default function ProjectChatPage() {
           // позицию сама и конфликтует с нашим удержанием низа.
           style={{ overflowAnchor: "none" }}
         >
-          <div ref={contentRef} className="mx-auto max-w-3xl px-6 py-4">
+          <div ref={contentRef} className="mx-auto max-w-3xl px-4 py-4 sm:px-6">
             {messages.isLoading ? (
               <div className="space-y-4">
                 <Skeleton className="h-16 w-2/3" />
@@ -311,7 +311,7 @@ export default function ProjectChatPage() {
       </div>
 
       {/* Ввод */}
-      <div className="border-t border-border px-6 py-4">
+      <div className="border-t border-border px-3 py-3 sm:px-6 sm:py-4">
         <div className="mx-auto max-w-3xl space-y-3">
           {/* Пустой баланс объясняется до отправки, а не ошибкой после неё:
               у новой компании он нулевой, и это нормальное состояние. */}

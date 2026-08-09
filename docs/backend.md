@@ -67,7 +67,7 @@ routes → services → {models, ai, storage, knowledge, billing}
 | `companies` | Компании (арендаторы) | `slug`, `industry`, `stage`, `context` |
 | `company_members` | Членство и роль | `role`, `position` |
 | `projects` | Проекты = чаты | `name`, `goal`, `status` |
-| `messages` | Реплики диалога | `role`, `content`, `position`, `attachments`, `artifacts`, `timeline` |
+| `messages` | Реплики диалога | `role`, `content`, `position`, `attachments`, `attachments_text`, `artifacts`, `timeline` |
 | `conversation_summaries` | Свёртка старой истории | `covers_up_to_position`, `facts` |
 | `runs` | Ход Alex | `status`, `plan`, `cost_usd`, `last_event_seq` |
 | `run_steps` | Делегирования агентам | `agent_key`, `objective`, `status`, `wave` |
@@ -78,7 +78,7 @@ routes → services → {models, ai, storage, knowledge, billing}
 | `agent_tools`, `agent_knowledge_bases` | Связи агента | |
 | `knowledge_bases` | Базы знаний | `company_id` (NULL = глобальная) |
 | `documents`, `document_chunks` | Документы и вектора | `embedding vector(1536)` |
-| `files` | Метаданные объектов S3 | `company_id` (NULL = файл платформы), `object_key`, `checksum`, `scan_status` |
+| `files` | Метаданные объектов S3 | `company_id` (NULL = файл платформы), `object_key`, `checksum`, `scan_status`, `purpose` |
 | `company_balances` | Рублёвый баланс компании | `amount_rub`, `total_spent_rub` |
 | `balance_entries` | Журнал движений по балансу | `kind`, `amount_rub`, `balance_after_rub` |
 | `payments` | Пополнения через ЮKassa | `external_id`, `status`, `credited_at` |
@@ -123,7 +123,7 @@ routes → services → {models, ai, storage, knowledge, billing}
 | DELETE | `/companies/{id}` | Удаление; остаток уходит владельцу (только владелец) |
 | GET/POST | `/companies/{id}/members` | Участники |
 | PATCH/DELETE | `/companies/{id}/members/{member_id}` | Роль / удаление (admin и owner) |
-| GET/POST | `/companies/{id}/projects` | Проекты (`include_archived`). При создании можно сразу отправить `first_message` |
+| GET/POST | `/companies/{id}/projects` | Проекты (`status=active` по умолчанию, `status=archived` — архив). При создании можно сразу отправить `first_message` |
 | GET/PATCH | `/projects/{id}` | Проект |
 | DELETE | `/projects/{id}` | Удаление (автор проекта или admin компании) |
 | POST | `/projects/{id}/archive` · `/restore` | Архивация |
@@ -191,9 +191,28 @@ routes → services → {models, ai, storage, knowledge, billing}
 | POST | `/admin/models` | Подключить модель каталога (в теле только `model_key`) |
 | POST | `/admin/models/sync` | Обновить цены подключённых моделей |
 | CRUD | `/admin/knowledge-bases`, `/admin/documents` | Знания |
-| GET | `/admin/knowledge-bases/{id}/available-files` | Ранее загруженные файлы для переиспользования |
+| GET | `/admin/knowledge-bases/{id}/available-files` | Ранее загруженные документы для переиспользования (`purpose = knowledge_document`) |
 | POST | `/admin/knowledge-bases/{id}/documents/from-file` | Подключить загруженный файл ссылкой |
 | GET | `/admin/stats`, `/admin/audit` | Мониторинг |
+
+#### Назначение файла (`files.purpose`)
+
+Хранилище общее, а файлы в нём разного рода, и по содержимому их не
+различить. Назначение задаётся при загрузке и дальше решает, что с файлом
+можно делать:
+
+| Значение | Кто ставит | Где используется |
+|---|---|---|
+| `knowledge_document` | `POST /admin/knowledge-bases/{id}/documents` | Только такие файлы предлагает `available-files` и принимает `documents/from-file` |
+| `chat_attachment` | `POST /companies/{id}/files` | Вложения сообщений проекта |
+| `agent_avatar` | `POST /admin/agents/{id}/avatar/{variant}` | Картинки агентов |
+| `generated` | `DocumentService` | Результаты работы агентов (PDF, Markdown) |
+
+Правило одно: подключить к базе знаний можно только файл, который уже
+загружали с этой целью. Проверка стоит в сервисе (`attach_existing_file`),
+а не только в фильтре списка — иначе прямой вызов API обошёл бы её.
+Дедупликация по контрольной сумме тоже учитывает назначение: одна и та же
+картинка как аватарка и как вложение — два разных файла.
 
 ### Формат ошибок
 

@@ -16,7 +16,7 @@ from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
-from app.db.models.enums import FileScanStatus
+from app.db.models.enums import FilePurpose, FileScanStatus
 
 
 class StoredFile(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -47,6 +47,16 @@ class StoredFile(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     scan_status: Mapped[str] = mapped_column(
         String(32), default=FileScanStatus.pending, nullable=False
+    )
+    # Зачем файл загружен. Хранилище общее для документов баз знаний, вложений
+    # переписки и аватарок агентов, и по содержимому их не различить: назначение
+    # известно только тому, кто загружал, поэтому фиксируется здесь.
+    purpose: Mapped[str] = mapped_column(
+        String(32),
+        default=FilePurpose.chat_attachment,
+        server_default=FilePurpose.chat_attachment.value,
+        nullable=False,
+        index=True,
     )
     # Файл, созданный системой (например, итоговый PDF), а не загруженный пользователем.
     is_generated: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)

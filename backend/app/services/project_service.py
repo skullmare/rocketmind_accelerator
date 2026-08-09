@@ -47,9 +47,14 @@ class ProjectService:
         return project
 
     async def list_for_company(
-        self, company_id: UUID, *, include_archived: bool = False
+        self, company_id: UUID, *, status: ProjectStatus | None = ProjectStatus.active
     ) -> list[dict[str, object]]:
-        """Список проектов со сводкой активности для дашборда."""
+        """Список проектов со сводкой активности для дашборда.
+
+        `status = None` — все проекты. Архив показывается отдельным списком,
+        а не примешивается к активным: это разные режимы работы, и в общей
+        куче архивный проект выглядит рабочим.
+        """
         statement = (
             select(
                 Project,
@@ -61,8 +66,8 @@ class ProjectService:
             .group_by(Project.id)
             .order_by(desc(func.coalesce(func.max(Message.created_at), Project.created_at)))
         )
-        if not include_archived:
-            statement = statement.where(Project.status == ProjectStatus.active)
+        if status is not None:
+            statement = statement.where(Project.status == status)
 
         rows = await self._session.execute(statement)
         return [

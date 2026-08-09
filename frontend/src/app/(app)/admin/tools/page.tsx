@@ -1,46 +1,29 @@
 "use client";
 
-/** Управление инструментами агентов. */
+/**
+ * Инструменты агентов: список и включение/выключение.
+ *
+ * Создавать инструменты в интерфейсе нельзя, и это не упущение: инструмент —
+ * это код (`TOOL_IMPLEMENTATIONS`), а не запись в таблице. Форма позволяла
+ * завести конфигурацию, за которой ничего не стоит, — набор инструментов
+ * задаётся сидом вместе с реализацией. Здесь их только включают и выключают.
+ */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus } from "lucide-react";
-import { useState } from "react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input, Label, Textarea } from "@/components/ui/input";
-import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 
 export default function AdminToolsPage() {
   const queryClient = useQueryClient();
-  const [form, setForm] = useState({
-    key: "",
-    name: "",
-    description: "",
-    implementation: "",
-    timeout_seconds: 60,
-    max_calls_per_run: 10,
-    cost_per_call_usd: 0,
-  });
 
-  const tools = useQuery({ queryKey: ["admin-tools"], queryFn: api.admin.tools });
-  const implementations = useQuery({
-    queryKey: ["tool-implementations"],
-    queryFn: api.admin.toolImplementations,
-  });
-
-  const create = useMutation({
-    mutationFn: () => api.admin.createTool({ ...form, config: {}, is_active: true }),
-    onSuccess: () => {
-      toast.success("Инструмент создан");
-      setForm({ ...form, key: "", name: "", description: "" });
-      void queryClient.invalidateQueries({ queryKey: ["admin-tools"] });
-    },
-    onError: (error: Error) => toast.error(error.message),
+  const tools = useQuery({
+    queryKey: ["admin-tools"],
+    queryFn: api.admin.tools,
   });
 
   const toggle = useMutation({
@@ -51,7 +34,7 @@ export default function AdminToolsPage() {
   });
 
   return (
-    <div className="grid gap-6 lg:grid-cols-2">
+    <div className="mx-auto max-w-3xl">
       <Card>
         <CardHeader>
           <CardTitle>Инструменты</CardTitle>
@@ -62,8 +45,11 @@ export default function AdminToolsPage() {
           ) : (
             <ul className="divide-y divide-border">
               {(tools.data ?? []).map((tool) => (
-                <li key={String(tool.id)} className="flex items-start justify-between py-3">
-                  <div className="min-w-0 pr-3">
+                <li
+                  key={String(tool.id)}
+                  className="flex flex-col gap-2 py-3 sm:flex-row sm:items-start sm:justify-between"
+                >
+                  <div className="min-w-0 sm:pr-3">
                     <div className="flex items-center gap-2">
                       <span className="font-medium">{String(tool.name)}</span>
                       <Badge variant={tool.is_active ? "green-subtle" : "neutral"} size="sm">
@@ -80,6 +66,7 @@ export default function AdminToolsPage() {
                   <Button
                     size="sm"
                     variant="outline"
+                    className="self-start sm:shrink-0"
                     onClick={() =>
                       toggle.mutate({
                         id: String(tool.id),
@@ -93,67 +80,6 @@ export default function AdminToolsPage() {
               ))}
             </ul>
           )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Новый инструмент</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div>
-            <Label htmlFor="tool-impl">Реализация</Label>
-            <Select
-              id="tool-impl"
-              value={form.implementation}
-              onValueChange={(implementation) => setForm({ ...form, implementation })}
-              placeholder="Выберите реализацию"
-              options={(implementations.data ?? []).map((item) => ({
-                value: item,
-                label: item,
-              }))}
-            />
-            <p className="mt-1.5 text-12 text-muted-foreground">
-              Реализации регистрируются в коде; здесь создаётся их конфигурация.
-            </p>
-          </div>
-
-          <div>
-            <Label htmlFor="tool-key">Ключ</Label>
-            <Input
-              id="tool-key"
-              placeholder="deep_web_search"
-              value={form.key}
-              onChange={(event) => setForm({ ...form, key: event.target.value })}
-            />
-          </div>
-
-          <div>
-            <Label htmlFor="tool-name">Название</Label>
-            <Input
-              id="tool-name"
-              value={form.name}
-              onChange={(event) => setForm({ ...form, name: event.target.value })}
-            />
-          </div>
-
-          <div>
-            <Label htmlFor="tool-description">Описание для модели</Label>
-            <Textarea
-              id="tool-description"
-              rows={3}
-              value={form.description}
-              onChange={(event) => setForm({ ...form, description: event.target.value })}
-            />
-          </div>
-
-          <Button
-            onClick={() => create.mutate()}
-            disabled={!form.key || !form.implementation || create.isPending}
-          >
-            <Plus className="h-4 w-4" />
-            Создать
-          </Button>
         </CardContent>
       </Card>
     </div>

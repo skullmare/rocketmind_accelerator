@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.logging import get_logger
-from app.db.models import FileScanStatus, StoredFile
+from app.db.models import FilePurpose, FileScanStatus, StoredFile
 from app.storage.s3 import S3Storage, UploadTarget
 from app.storage.validation import sanitize_filename
 
@@ -134,6 +134,7 @@ class DocumentService:
             size_bytes=len(data),
             scan_status=FileScanStatus.clean,
             is_generated=True,
+            purpose=FilePurpose.generated,
             file_metadata={"title": safe_title, "kind": extension},
         )
         self._session.add(stored)

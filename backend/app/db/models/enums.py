@@ -76,6 +76,25 @@ class FileScanStatus(StrEnum):
     rejected = "rejected"
 
 
+class FilePurpose(StrEnum):
+    """Зачем файл загружен.
+
+    Назначение задаётся в момент загрузки и потом не меняется: одно и то же
+    хранилище держит и документы баз знаний, и вложения переписки, и аватарки
+    агентов, а это принципиально разные вещи. Без такой пометки аватарка агента
+    оказывалась в списке файлов, предлагаемых базе знаний.
+    """
+
+    #: Документ базы знаний. Только такие файлы подключаются к базам повторно.
+    knowledge_document = "knowledge_document"
+    #: Файл, приложенный к сообщению в проекте.
+    chat_attachment = "chat_attachment"
+    #: Аватарка агента (анфас или «думающая»).
+    agent_avatar = "agent_avatar"
+    #: Результат работы агентов: PDF или Markdown, созданный системой.
+    generated = "generated"
+
+
 class UsageKind(StrEnum):
     llm = "llm"
     embedding = "embedding"

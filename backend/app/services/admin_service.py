@@ -31,6 +31,7 @@ from app.db.models import (
     AIModel,
     Document,
     DocumentStatus,
+    FilePurpose,
     KnowledgeBase,
     StoredFile,
     Tool,
@@ -472,6 +473,15 @@ class KnowledgeAdminService:
         if duplicate.scalar_one_or_none() is not None:
             raise Conflict("Этот документ уже есть в базе знаний")
 
+        if stored.purpose != FilePurpose.knowledge_document:
+            # Проверка повторяет фильтр списка: список — это подсказка
+            # интерфейсу, а запрет должен работать и на прямой вызов API.
+            raise ValidationError(
+                "Этот файл загружали не как документ базы знаний. "
+                "Подключить можно только файлы, которые уже использовались "
+                "с этой целью."
+            )
+
         return await self.create_document(
             knowledge_base_id=knowledge_base_id,
             company_id=base.company_id,
@@ -485,6 +495,12 @@ class KnowledgeAdminService:
     ) -> list[StoredFile]:
         """Файлы, которые можно подключить к базе знаний повторно.
 
+        Предлагаются только файлы, загруженные как документы базы знаний.
+        В том же хранилище лежат вложения переписки и аватарки агентов —
+        документами они не являются, и место им не здесь. Назначение файла
+        известно с момента загрузки (`StoredFile.purpose`) и не выводится
+        задним числом из того, куда файл успели подключить.
+
         Владелец файла обязан совпадать с владельцем базы знаний, поэтому
         выборка идёт строго по `company_id` (пусто = файлы платформы).
         Сгенерированные системой файлы исключены: это результаты работы
@@ -497,7 +513,11 @@ class KnowledgeAdminService:
         )
         rows = await self._session.execute(
             select(StoredFile)
-            .where(owner, StoredFile.is_generated.is_(False))
+            .where(
+                owner,
+                StoredFile.is_generated.is_(False),
+                StoredFile.purpose == FilePurpose.knowledge_document,
+            )
             .order_by(StoredFile.created_at.desc())
             .limit(min(limit, 500))
         )

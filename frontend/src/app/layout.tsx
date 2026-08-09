@@ -56,7 +56,13 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: "#ffcc00",
+  // Масштабирование не ограничиваем: запрет зума ломает доступность.
+  // Цвет системной панели браузера следует за темой — иначе на телефоне
+  // тёмный интерфейс обрамляла бы светлая полоса.
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#fafafa" },
+    { media: "(prefers-color-scheme: dark)", color: "#0a0a0a" },
+  ],
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

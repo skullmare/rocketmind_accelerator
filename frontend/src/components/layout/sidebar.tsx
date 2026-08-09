@@ -36,6 +36,8 @@ import { toast } from "sonner";
 
 import { CreateCompanyDialog } from "@/components/company/create-company-dialog";
 import { Button } from "@/components/ui/button";
+import { Logo } from "@/components/ui/logo";
+import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { api } from "@/lib/api";
 import { useCurrentCompany, useSession } from "@/lib/store";
 import { cn, formatRelative } from "@/lib/utils";
@@ -61,10 +63,10 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
 
-  // В боковой панели только активные проекты: архив — это раздел «Проекты»,
-  // а не постоянно висящий перед глазами список.
+  // В боковой панели только активные проекты: архив открывается в разделе
+  // «Проекты», а не висит постоянно перед глазами.
   const projects = useQuery({
-    queryKey: ["projects", current?.company.id, false],
+    queryKey: ["projects", current?.company.id, "active"],
     queryFn: () => api.projects.list(current!.company.id),
     enabled: Boolean(current),
   });
@@ -93,15 +95,21 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   };
 
   return (
-    <div className="flex h-full w-64 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground">
+    <div className="flex h-full w-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground">
       {/* Логотип и переключатель компаний */}
       <div className="border-b border-sidebar-border p-3">
-        <Link href={current ? "/dashboard" : "/profile"} className="mb-3 flex items-center gap-2.5 px-1">
-          <div className="flex h-8 w-8 items-center justify-center rounded-sm bg-primary font-heading text-16 font-extrabold text-primary-foreground">
-            R
-          </div>
-          <span className="h5 text-sidebar-foreground">R-Accelerator</span>
-        </Link>
+        <div className="mb-3 flex items-center gap-2 px-1">
+          <Link
+            href={current ? "/dashboard" : "/profile"}
+            className="flex min-w-0 flex-1 items-center gap-2.5"
+          >
+            <Logo className="h-4 w-auto shrink-0 text-sidebar-foreground" />
+            <span className="h5 truncate text-sidebar-foreground">R-Accelerator</span>
+          </Link>
+          {/* На узком экране переключатель живёт в шапке: там он виден без
+              открытия меню, и два одинаковых рычага рядом ни к чему. */}
+          <ThemeToggle className="hidden lg:flex" />
+        </div>
 
         {current ? (
           <div className="relative">
