@@ -99,7 +99,11 @@ class S3Storage:
             code = exc.response.get("Error", {}).get("Code", "")
             if code in {"NoSuchKey", "404"}:
                 raise NotFound("Файл не найден в хранилище") from exc
-            log.error("s3_client_error", code=code)
+            # Не `code`: под этим ключом редактор логов вырезает одноразовые
+            # коды входа, и вместе с ними исчезала бы причина отказа хранилища
+            # (NoSuchBucket, AccessDenied, SignatureDoesNotMatch) — то самое,
+            # ради чего эта запись и делается.
+            log.error("s3_client_error", s3_code=code, bucket=self._bucket)
             raise ExternalServiceError("Ошибка файлового хранилища") from exc
         except BotoCoreError as exc:
             log.error("s3_transport_error", error=str(exc))
