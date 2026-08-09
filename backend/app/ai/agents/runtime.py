@@ -294,6 +294,13 @@ class AgentRuntime:
 
         if result is None:
             return self._tool_message(call, summary)
+
+        # Платный инструмент (веб-поиск) обращается к провайдеру сам — его
+        # стоимость учитывается наравне с вызовами модели и списывается
+        # с баланса компании.
+        await self._gateway.record_tool_cost(
+            tool_key=call.name, cost_usd=result.cost_usd, agent_key=definition.key
+        )
         return self._tool_message(call, result.content[:MAX_TOOL_RESULT_CHARS])
 
     @staticmethod

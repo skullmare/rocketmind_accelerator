@@ -72,6 +72,10 @@ class UsageSink(Protocol):
         agent_key: str | None,
     ) -> None: ...
 
+    async def on_tool_call(
+        self, *, tool_key: str, cost_usd: float, agent_key: str | None
+    ) -> None: ...
+
 
 class LLMGateway:
     """Надёжный вызов моделей с учётом бюджета."""
@@ -175,6 +179,35 @@ class LLMGateway:
                 tool_calls=len(final.tool_calls),
             )
             await self._report_usage(binding, final, spent, agent_key)
+
+    async def record_tool_cost(
+        self, *, tool_key: str, cost_usd: float, agent_key: str | None = None
+    ) -> None:
+        """Учитывает стоимость платного вызова инструмента.
+
+        Инструменты вроде веб-поиска обращаются к провайдеру сами, минуя шлюз,
+        но платит за них та же компания. Учёт идёт здесь, чтобы «потрачено на
+        ход» считалось в одном месте, а бюджет останавливал работу независимо
+        от того, на что именно ушли деньги.
+        """
+        if cost_usd <= 0:
+            return
+
+        self._accumulator.add_flat(cost_usd)
+        log.info(
+            "tool_cost",
+            tool=tool_key,
+            agent=agent_key,
+            cost_usd=round(cost_usd, 6),
+            run_cost_usd=round(self._accumulator.cost_usd, 6),
+        )
+        if self._usage_sink is not None:
+            try:
+                await self._usage_sink.on_tool_call(
+                    tool_key=tool_key, cost_usd=cost_usd, agent_key=agent_key
+                )
+            except Exception as exc:  # noqa: BLE001 - учёт не должен ронять ход
+                log.error("tool_usage_report_failed", tool=tool_key, error=str(exc))
 
     async def _report_usage(
         self,

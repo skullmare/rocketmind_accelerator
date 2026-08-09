@@ -11,6 +11,14 @@ from decimal import Decimal
 
 import pytest
 
+from app.ai.llm.gateway import LLMGateway, ModelBinding
+from app.ai.providers.base import (
+    ChatMessage,
+    CompletionRequest,
+    CompletionResult,
+    Role,
+    Usage,
+)
 from app.ai.providers.catalog import (
     agent_capable_models,
     is_agent_capable,
@@ -168,3 +176,139 @@ def test_topup_amount_must_be_positive() -> None:
 
     with pytest.raises(PydanticValidationError):
         TopUpIn(amount_rub=Decimal("0"))
+
+
+# --- Списание за каждый вызов -----------------------------------------------
+
+
+class _RecordingSink:
+    """Заглушка приёмника потребления: запоминает, что ей отдали."""
+
+    def __init__(self) -> None:
+        self.llm_calls: list[dict[str, object]] = []
+        self.tool_calls: list[dict[str, object]] = []
+
+    async def on_llm_call(self, **payload: object) -> None:
+        self.llm_calls.append(payload)
+
+    async def on_tool_call(self, **payload: object) -> None:
+        self.tool_calls.append(payload)
+
+
+class _StubProvider:
+    """Провайдер, возвращающий заранее заданный результат."""
+
+    def __init__(self, result: CompletionResult) -> None:
+        self._result = result
+
+    async def complete(self, request: CompletionRequest) -> CompletionResult:
+        return self._result
+
+    async def stream(self, request: CompletionRequest):  # pragma: no cover - не используется
+        raise NotImplementedError
+
+    async def aclose(self) -> None:
+        return None
+
+
+def _request() -> CompletionRequest:
+    return CompletionRequest(
+        model="openai/gpt-4.1-mini",
+        messages=[ChatMessage(role=Role.user, content="Привет")],
+    )
+
+
+async def test_every_llm_call_is_reported_to_billing() -> None:
+    """Списание идёт на каждом ответе модели, а не по итогам хода.
+
+    Ход длится минутами и может завершиться аварийно — провайдеру к этому
+    моменту уже заплачено.
+    """
+    sink = _RecordingSink()
+    result = CompletionResult(
+        content="ответ",
+        usage=Usage(input_tokens=1_000, output_tokens=500, cost_usd=0.01),
+        model="openai/gpt-4.1-mini",
+    )
+    gateway = LLMGateway(_StubProvider(result), usage_sink=sink)
+    binding = ModelBinding(
+        model_key="openai/gpt-4.1-mini",
+        pricing=TokenPrices(input_per_1m=0.4, output_per_1m=1.6),
+    )
+
+    await gateway.complete(_request(), binding, agent_key="alex")
+    await gateway.complete(_request(), binding, agent_key="market_analyst")
+
+    assert len(sink.llm_calls) == 2
+    assert sink.llm_calls[0]["cost_usd"] == pytest.approx(0.01)
+    assert sink.llm_calls[1]["agent_key"] == "market_analyst"
+
+
+async def test_provider_cost_wins_over_price_list() -> None:
+    """Фактическая стоимость от провайдера точнее расчёта по прайсу.
+
+    Прайс не знает про кэширование промпта, поэтому расчётом мы бы выставили
+    счёт, расходящийся со счётом OpenRouter.
+    """
+    sink = _RecordingSink()
+    result = CompletionResult(
+        content="ответ",
+        usage=Usage(input_tokens=1_000_000, output_tokens=0, cost_usd=0.05),
+        model="openai/gpt-4.1-mini",
+    )
+    gateway = LLMGateway(_StubProvider(result), usage_sink=sink)
+    binding = ModelBinding(
+        model_key="openai/gpt-4.1-mini",
+        pricing=TokenPrices(input_per_1m=0.4, output_per_1m=1.6),
+    )
+
+    await gateway.complete(_request(), binding)
+
+    assert sink.llm_calls[0]["cost_usd"] == pytest.approx(0.05)
+
+
+async def test_paid_tool_call_is_billed_too() -> None:
+    """Веб-поиск обращается к провайдеру сам, но платит за него та же компания."""
+    sink = _RecordingSink()
+    gateway = LLMGateway(
+        _StubProvider(CompletionResult(content="", usage=Usage())), usage_sink=sink
+    )
+
+    await gateway.record_tool_cost(tool_key="web_search", cost_usd=0.005, agent_key="alex")
+
+    assert sink.tool_calls == [{"tool_key": "web_search", "cost_usd": 0.005, "agent_key": "alex"}]
+    assert gateway.usage.cost_usd == pytest.approx(0.005)
+
+
+async def test_free_tool_call_is_not_billed() -> None:
+    """Бесплатный инструмент не должен порождать запись и списание."""
+    sink = _RecordingSink()
+    gateway = LLMGateway(
+        _StubProvider(CompletionResult(content="", usage=Usage())), usage_sink=sink
+    )
+
+    await gateway.record_tool_cost(tool_key="knowledge_search", cost_usd=0.0)
+
+    assert sink.tool_calls == []
+
+
+async def test_billing_failure_does_not_lose_model_answer() -> None:
+    """Сбой учёта не отменяет уже полученный ответ модели.
+
+    Потерять оплаченный ответ из-за ошибки записи — худший исход, чем
+    расхождение в биллинге, которое видно в логах.
+    """
+
+    class _BrokenSink(_RecordingSink):
+        async def on_llm_call(self, **payload: object) -> None:
+            raise RuntimeError("БД недоступна")
+
+    result = CompletionResult(content="ответ", usage=Usage(input_tokens=10, output_tokens=5))
+    gateway = LLMGateway(_StubProvider(result), usage_sink=_BrokenSink())
+
+    completed = await gateway.complete(
+        _request(),
+        ModelBinding(model_key="m", pricing=TokenPrices(1.0, 1.0)),
+    )
+
+    assert completed.content == "ответ"

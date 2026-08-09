@@ -61,3 +61,15 @@ class BillingUsageRecorder:
                 cost_usd=cost_usd,
                 agent_key=agent_key,
             )
+
+    async def on_tool_call(self, *, tool_key: str, cost_usd: float, agent_key: str | None) -> None:
+        """Фиксирует платный вызов инструмента (например, веб-поиска)."""
+        async with session_scope() as session:
+            await UsageService(session, self._settings).record_tool_call(
+                company_id=self._company_id,
+                run_id=self._run_id,
+                project_id=self._project_id,
+                tool_key=tool_key,
+                cost_usd=cost_usd,
+                agent_key=agent_key,
+            )
