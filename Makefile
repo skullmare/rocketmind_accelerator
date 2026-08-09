@@ -89,7 +89,8 @@ prod-check: ## Проверить конфигурацию production перед
 	@test -f .env.production || \
 		(echo "Нет .env.production — выполните make setup-prod"; exit 1)
 	@# Ищем заглушки только в значениях переменных, не в комментариях.
-	@! grep -nE '^[A-Z_]+=.*CHANGE_ME' .env.production || \
+	@# Цифра в имени обязательна: без неё из проверки выпадают S3_*.
+	@! grep -nE '^[A-Z0-9_]+=.*CHANGE_ME' .env.production || \
 		(echo ""; echo "Замените значения выше перед запуском."; exit 1)
 	@! grep -qE '^CORS_ORIGINS=.*\*' .env.production || \
 		(echo "CORS_ORIGINS не должен содержать * в production"; exit 1)
