@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from app.ai.llm.cost import CostAccumulator, ModelPricing
+from app.ai.llm.cost import CostAccumulator, ModelPricing, cost_for_usage
 from app.ai.providers.base import Usage
-from app.billing.plans import PlanTier, get_plan, resolve_limits
 from app.core.config import Settings
 from app.core.errors import AuthenticationError, GuardrailViolation
 from app.core.net import assert_url_is_safe
@@ -120,7 +119,7 @@ def test_dangerous_urls_are_blocked(url: str) -> None:
 def test_cost_calculation() -> None:
     """Стоимость считается по ценам за 1M токенов."""
     pricing = ModelPricing(input_per_1m=3.0, output_per_1m=15.0)
-    cost = pricing.cost_for(Usage(input_tokens=1_000_000, output_tokens=100_000))
+    cost = cost_for_usage(Usage(input_tokens=1_000_000, output_tokens=100_000), pricing)
     assert cost == pytest.approx(3.0 + 1.5)
 
 
@@ -131,26 +130,6 @@ def test_cost_accumulator_sums_calls() -> None:
     accumulator.add(Usage(input_tokens=500_000, output_tokens=500_000), pricing)
     assert accumulator.cost_usd == pytest.approx(3.0)
     assert accumulator.input_tokens == 1_000_000
-
-
-# --- Тарифы -----------------------------------------------------------------
-
-
-def test_free_plan_is_restrictive() -> None:
-    limits = get_plan(PlanTier.free).limits
-    assert limits.max_projects == 1
-    assert limits.max_parallel_runs == 1
-
-
-def test_unknown_plan_falls_back_to_free() -> None:
-    assert get_plan("nonexistent").tier is PlanTier.free
-
-
-def test_enterprise_overrides_apply() -> None:
-    """Индивидуальные условия перекрывают лимиты плана."""
-    limits = resolve_limits(PlanTier.business, {"max_projects": 500})
-    assert limits.max_projects == 500
-    assert limits.max_members == get_plan(PlanTier.business).limits.max_members
 
 
 # --- Chunking ---------------------------------------------------------------

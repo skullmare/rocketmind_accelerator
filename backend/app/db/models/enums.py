@@ -82,17 +82,26 @@ class UsageKind(StrEnum):
     tool = "tool"
 
 
-class PlanTier(StrEnum):
-    free = "free"
-    pro = "pro"
-    business = "business"
-    enterprise = "enterprise"
+class BalanceEntryKind(StrEnum):
+    """Тип движения по балансу компании."""
+
+    topup = "topup"
+    charge = "charge"
+    refund = "refund"
+    adjustment = "adjustment"
 
 
-class SubscriptionStatus(StrEnum):
-    active = "active"
-    past_due = "past_due"
-    cancelled = "cancelled"
+class PaymentStatus(StrEnum):
+    """Состояние платежа в ЮKassa.
+
+    Названия повторяют статусы провайдера: любое переименование пришлось бы
+    отображать туда-обратно, а это лишний источник расхождений.
+    """
+
+    pending = "pending"
+    waiting_for_capture = "waiting_for_capture"
+    succeeded = "succeeded"
+    canceled = "canceled"
 
 
 class AgentCategory(StrEnum):

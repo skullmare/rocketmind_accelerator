@@ -38,6 +38,9 @@ class AuditAction:
     run_started = "run.started"
     run_cancelled = "run.cancelled"
 
+    balance_topup_started = "billing.topup_started"
+    balance_credited = "billing.balance_credited"
+
     file_uploaded = "file.uploaded"
     file_downloaded = "file.downloaded"
     file_deleted = "file.deleted"
@@ -56,7 +59,7 @@ class AuditAction:
     document_uploaded = "admin.document_uploaded"
     document_deleted = "admin.document_deleted"
     secret_updated = "admin.secret_updated"
-    plan_changed = "admin.plan_changed"
+    model_imported = "admin.model_imported"
 
     guardrail_triggered = "security.guardrail_triggered"
 

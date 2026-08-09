@@ -36,7 +36,7 @@ backend/app/
 │   └── events/             типы событий, шина, публикатор, пайплайн хода
 ├── knowledge/              chunking, извлечение текста, vector store, ingestion
 ├── storage/                S3, валидация файлов
-├── billing/                тарифы, квоты, учёт потребления
+├── billing/                баланс, цены, учёт потребления, ЮKassa
 └── workers/                arq: очередь и воркер
 ```
 
@@ -79,7 +79,10 @@ routes → services → {models, ai, storage, knowledge, billing}
 | `knowledge_bases` | Базы знаний | `company_id` (NULL = глобальная) |
 | `documents`, `document_chunks` | Документы и вектора | `embedding vector(1536)` |
 | `files` | Метаданные объектов S3 | `company_id` (NULL = файл платформы), `object_key`, `checksum`, `scan_status` |
-| `subscriptions`, `usage_records` | Биллинг | `plan`, `cost_usd` |
+| `company_balances` | Рублёвый баланс компании | `amount_rub`, `total_spent_rub` |
+| `balance_entries` | Журнал движений по балансу | `kind`, `amount_rub`, `balance_after_rub` |
+| `payments` | Пополнения через ЮKassa | `external_id`, `status`, `credited_at` |
+| `usage_records` | Один вызов модели или инструмента | `resource_key`, `input_tokens`, `input_price_per_1m`, `cost_rub` |
 | `audit_logs` | Аудит | `action`, `actor_user_id` |
 | `integration_secrets` | Секреты интеграций | `encrypted_value` |
 
@@ -117,12 +120,30 @@ routes → services → {models, ai, storage, knowledge, billing}
 | GET/PATCH | `/companies/{id}` | Просмотр / изменение |
 | GET/POST | `/companies/{id}/members` | Участники |
 | PATCH/DELETE | `/companies/{id}/members/{member_id}` | Роль / удаление |
-| GET | `/companies/{id}/usage` | Потребление и лимиты |
-| GET | `/companies/{id}/usage/by-agent` | Расходы по агентам |
 | GET/POST | `/companies/{id}/projects` | Проекты |
 | GET/PATCH | `/projects/{id}` | Проект |
 | POST | `/projects/{id}/archive` · `/restore` | Архивация |
 | GET | `/projects/{id}/stats` | Сводка |
+
+### Биллинг
+
+Тарифов нет: объём работы ограничивает баланс компании.
+
+| Метод | Путь | Описание |
+|---|---|---|
+| GET | `/companies/{id}/billing/balance` | Баланс и курс расчёта |
+| GET | `/companies/{id}/billing/usage` | Журнал вызовов: модель, токены, цены, стоимость |
+| GET | `/companies/{id}/billing/summary` | Свод за период |
+| GET | `/companies/{id}/billing/breakdown` | Разбивка по агентам (`by=agent`) или моделям (`by=model`) |
+| GET | `/companies/{id}/billing/entries` | Движения по балансу |
+| POST | `/companies/{id}/billing/topup` | Создать платёж ЮKassa → ссылка на оплату |
+| GET | `/companies/{id}/billing/payments` | История пополнений |
+| POST | `/companies/{id}/billing/payments/{id}/refresh` | Перечитать платёж у провайдера |
+| POST | `/billing/yookassa/webhook` | Уведомление ЮKassa (без аутентификации) |
+
+Уведомление провайдера — единственный открытый маршрут, и он никому не верит
+на слово: из тела берётся только идентификатор платежа, а статус и сумма
+перечитываются из API ЮKassa.
 
 ### Диалог и ходы
 
@@ -144,14 +165,19 @@ routes → services → {models, ai, storage, knowledge, billing}
 | GET | `/files/{id}/download` | Временная ссылка |
 | DELETE | `/files/{id}` | Удаление |
 | GET | `/agents` | Витрина агентов (без промптов) |
-| CRUD | `/admin/agents`, `/admin/tools`, `/admin/models` | Управление |
+| CRUD | `/admin/agents`, `/admin/tools` | Управление |
+| GET | `/admin/models/catalog` | Каталог OpenRouter, отфильтрованный до моделей для агентов |
+| POST | `/admin/models` | Подключить модель каталога (в теле только `model_key`) |
+| POST | `/admin/models/sync` | Обновить цены подключённых моделей |
 | CRUD | `/admin/knowledge-bases`, `/admin/documents` | Знания |
+| GET | `/admin/knowledge-bases/{id}/available-files` | Ранее загруженные файлы для переиспользования |
+| POST | `/admin/knowledge-bases/{id}/documents/from-file` | Подключить загруженный файл ссылкой |
 | GET | `/admin/stats`, `/admin/audit` | Мониторинг |
 
 ### Формат ошибок
 
 ```json
-{ "error": { "code": "quota_exceeded", "message": "…", "details": { "limit": 20 } } }
+{ "error": { "code": "quota_exceeded", "message": "…", "details": { "balance_rub": 0 } } }
 ```
 
 | Код | HTTP | Когда |
@@ -161,7 +187,7 @@ routes → services → {models, ai, storage, knowledge, billing}
 | `permission_denied` | 403 | Недостаточно прав |
 | `not_found` | 404 | Ресурс не найден или чужой |
 | `conflict` | 409 | Например, ход уже идёт |
-| `quota_exceeded` | 402 | Лимит тарифа |
+| `quota_exceeded` | 402 | Недостаточно средств на балансе компании |
 | `rate_limited` | 429 | Слишком часто |
 | `guardrail_violation` | 400 | Сработала защита |
 | `external_service_error` | 502 | Сбой провайдера |
@@ -172,7 +198,7 @@ routes → services → {models, ai, storage, knowledge, billing}
 
 ```
 POST /projects/{id}/messages
-   │  проверка прав → лимиты тарифа → нет активного хода
+   │  проверка прав → баланс положителен → нет активного хода
    │  сохранение Message(user) + Run(queued)
    │  enqueue_turn(run_id)  ──────────────────┐
    └─▶ 202 { message, run_id }                │
@@ -187,14 +213,20 @@ POST /projects/{id}/messages
                                               │  │    стриминг + инструменты + агенты
                                               │  ├─ сохраняет ответ и артефакты
                                               │  ├─ сохраняет пайплайн хода
-                                              │  ├─ учитывает потребление
                                               │  └─ свёртка истории, заголовок проекта
                                               ▼
                                      run_finished / run_failed / run_cancelled
 ```
 
-Потребление учитывается в `finally`: расходы уже понесены и должны попасть
-в биллинг даже при ошибке или отмене.
+Потребление учитывается не по итогам хода, а **на каждом ответе модели**:
+шлюз отдаёт выполненный вызов в `BillingUsageRecorder`, который пишет запись
+потребления и списывает стоимость с баланса в отдельной короткой сессии БД.
+Ход живёт минутами и коммитит результат в конце — копить списания в его
+сессии значило бы терять оплаченную провайдеру работу при падении воркера.
+В `finally` в ход записывается только сводка (`cost_usd`, токены), чтобы она
+была видна и после отмены, и после ошибки. Платные инструменты учитываются
+там же через `LLMGateway.record_tool_cost()`: веб-поиск ходит к провайдеру
+сам, но оплачивает его та же компания.
 
 ### Пайплайн хода
 

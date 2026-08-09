@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.billing.balance import BalanceService
 from app.core.errors import Conflict, NotFound, PermissionDenied, ValidationError
 from app.core.text import slugify
 from app.db.models import Company, CompanyMember, CompanyRole, User
@@ -33,7 +34,11 @@ class CompanyService:
         description: str | None = None,
         owner_position: str | None = None,
     ) -> Company:
-        """Создаёт компанию и делает пользователя её владельцем."""
+        """Создаёт компанию и делает пользователя её владельцем.
+
+        Количество компаний у пользователя не ограничено: у каждой свой
+        баланс, свои проекты и свой контекст.
+        """
         clean_name = name.strip()
         if not clean_name:
             raise ValidationError("Название компании не может быть пустым")
@@ -59,6 +64,10 @@ class CompanyService:
                 position=owner_position,
             )
         )
+        # Нулевой баланс заводится сразу, а не при первом списании: иначе
+        # параллельные вызовы моделей в первом же ходе гонялись бы за право
+        # создать строку баланса.
+        await BalanceService(self._session).snapshot(company.id)
         await self._session.flush()
         return company
 

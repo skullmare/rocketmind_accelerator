@@ -405,7 +405,10 @@ class ConversationEngine:
 
         try:
             async for chunk in self._gateway.stream(
-                request, alex.definition.binding, context="alex:turn"
+                request,
+                alex.definition.binding,
+                context="alex:turn",
+                agent_key=alex.definition.key,
             ):
                 if chunk.is_final:
                     final = chunk.final
@@ -504,6 +507,11 @@ class ConversationEngine:
 
         if result.cost_usd:
             self._budget.register_cost(result.cost_usd)
+            # Инструмент обратился к провайдеру сам — стоимость учитывается
+            # и списывается с баланса компании так же, как вызов модели.
+            await self._gateway.record_tool_cost(
+                tool_key=call.name, cost_usd=result.cost_usd, agent_key="alex"
+            )
 
         if emit_tool_events:
             await self._emit_tool_finished(

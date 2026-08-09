@@ -12,7 +12,7 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Loader2, Save, Trash2 } from "lucide-react";
+import { Check, Loader2, Plus, Save, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -39,10 +39,31 @@ type AgentDraft = Partial<
   >
 >;
 
+/** Категории агентов — совпадают с `AgentCategory` на backend. */
+const CATEGORIES = [
+  { value: "strategy", label: "Стратегия" },
+  { value: "research", label: "Исследования" },
+  { value: "marketing", label: "Маркетинг" },
+  { value: "product", label: "Продукт" },
+  { value: "finance", label: "Финансы" },
+  { value: "operations", label: "Операции" },
+  { value: "reporting", label: "Отчётность" },
+] as const;
+
+const EMPTY_NEW_AGENT = {
+  key: "",
+  name: "",
+  description: "",
+  category: "strategy",
+  system_prompt: "",
+  model_id: "",
+};
+
 export default function AdminAgentsPage() {
   const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState<AgentDraft>({});
+  const [newAgent, setNewAgent] = useState<typeof EMPTY_NEW_AGENT | null>(null);
 
   const agents = useQuery({ queryKey: ["admin-agents"], queryFn: api.admin.agents });
   const tools = useQuery({ queryKey: ["admin-tools"], queryFn: api.admin.tools });
@@ -58,6 +79,29 @@ export default function AdminAgentsPage() {
     mutationFn: () => api.admin.updateAgent(selectedId!, draft),
     onSuccess: () => {
       toast.success("Настройки агента сохранены");
+      setDraft({});
+      void refreshAgents();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
+  // Агенты — данные, а не код: новый агент появляется записью в БД и сразу
+  // попадает в каталог возможностей Alex, без деплоя.
+  const create = useMutation({
+    mutationFn: () =>
+      api.admin.createAgent({
+        key: newAgent!.key.trim(),
+        name: newAgent!.name.trim(),
+        description: newAgent!.description.trim(),
+        category: newAgent!.category,
+        system_prompt: newAgent!.system_prompt.trim(),
+        // Пустое значение означает «модель по умолчанию».
+        model_id: newAgent!.model_id || null,
+      }),
+    onSuccess: (agent) => {
+      toast.success(`Агент «${agent.name}» создан и доступен Alex`);
+      setNewAgent(null);
+      setSelectedId(agent.id);
       setDraft({});
       void refreshAgents();
     },
@@ -105,9 +149,22 @@ export default function AdminAgentsPage() {
     <div className="grid gap-6 lg:grid-cols-[300px_1fr]">
       {/* Список агентов */}
       <div className="space-y-2">
-        <p className="font-mono text-12 uppercase tracking-[0.08em] text-muted-foreground">
-          Агенты ({agents.data?.length ?? 0})
-        </p>
+        <div className="flex items-center justify-between">
+          <p className="font-mono text-12 uppercase tracking-[0.08em] text-muted-foreground">
+            Агенты ({agents.data?.length ?? 0})
+          </p>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              setNewAgent(newAgent ? null : { ...EMPTY_NEW_AGENT });
+              setSelectedId(null);
+            }}
+          >
+            {newAgent ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+            {newAgent ? "Отмена" : "Новый"}
+          </Button>
+        </div>
 
         <div className="max-h-[70vh] space-y-1 overflow-y-auto pr-1">
           {agents.data?.map((agent) => (
@@ -116,6 +173,7 @@ export default function AdminAgentsPage() {
               type="button"
               onClick={() => {
                 setSelectedId(agent.id);
+                setNewAgent(null);
                 setDraft({});
               }}
               className={cn(
@@ -149,9 +207,20 @@ export default function AdminAgentsPage() {
       {/* Редактор */}
       <Card>
         <CardContent>
-          {!selected ? (
+          {newAgent ? (
+            <NewAgentForm
+              value={newAgent}
+              models={(models.data ?? []).map((model) => ({
+                id: model.id,
+                label: model.display_name + (model.is_default ? " (по умолчанию)" : ""),
+              }))}
+              pending={create.isPending}
+              onChange={setNewAgent}
+              onSubmit={() => create.mutate()}
+            />
+          ) : !selected ? (
             <p className="py-16 text-center text-14 text-muted-foreground">
-              Выберите агента слева, чтобы изменить его настройки.
+              Выберите агента слева, чтобы изменить его настройки, или создайте нового.
             </p>
           ) : (
             <div className="space-y-5">
@@ -312,6 +381,163 @@ export default function AdminAgentsPage() {
     </div>
   );
 }
+
+/**
+ * Форма нового агента.
+ *
+ * Полей ровно столько, сколько нужно, чтобы агент заработал: ключ, имя,
+ * описание (по нему Alex выбирает исполнителя), категория, системный промпт и
+ * модель. Остальное — инструменты, базы знаний, температуру, лимиты —
+ * настраивают уже у созданного агента, разумных значений по умолчанию для
+ * старта достаточно.
+ */
+function NewAgentForm({
+  value,
+  models,
+  pending,
+  onChange,
+  onSubmit,
+}: {
+  value: {
+    key: string;
+    name: string;
+    description: string;
+    category: string;
+    system_prompt: string;
+    model_id: string;
+  };
+  models: { id: string; label: string }[];
+  pending: boolean;
+  onChange: (value: NewAgentFormValue) => void;
+  onSubmit: () => void;
+}) {
+  const keyIsValid = /^[a-z0-9_]+$/.test(value.key);
+  const canSubmit =
+    keyIsValid &&
+    value.name.trim().length > 0 &&
+    value.description.trim().length > 0 &&
+    value.system_prompt.trim().length >= 10;
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h2 className="h5 text-foreground">Новый агент</h2>
+        <p className="mt-1 text-12 text-muted-foreground">
+          Агент — это данные, а не код: после сохранения он сразу попадает
+          в каталог возможностей Alex и может получать задачи.
+        </p>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div>
+          <Label htmlFor="new-agent-key">Ключ</Label>
+          <Input
+            id="new-agent-key"
+            placeholder="unit_economics"
+            value={value.key}
+            aria-invalid={value.key.length > 0 && !keyIsValid}
+            onChange={(event) =>
+              onChange({ ...value, key: event.target.value.trim().toLowerCase() })
+            }
+          />
+          <p className="mt-1.5 text-12 text-muted-foreground">
+            Латиница, цифры и подчёркивание. Менять его потом нельзя: на ключ
+            ссылаются история ходов и записи расходов.
+          </p>
+        </div>
+
+        <div>
+          <Label htmlFor="new-agent-category">Категория</Label>
+          <Select
+            id="new-agent-category"
+            value={value.category}
+            onChange={(event) => onChange({ ...value, category: event.target.value })}
+          >
+            {CATEGORIES.map((category) => (
+              <option key={category.value} value={category.value}>
+                {category.label}
+              </option>
+            ))}
+          </Select>
+        </div>
+      </div>
+
+      <div>
+        <Label htmlFor="new-agent-name">Название</Label>
+        <Input
+          id="new-agent-name"
+          placeholder="Аналитик юнит-экономики"
+          value={value.name}
+          onChange={(event) => onChange({ ...value, name: event.target.value })}
+        />
+      </div>
+
+      <div>
+        <Label htmlFor="new-agent-description">
+          Описание — его читает Alex, когда выбирает исполнителя
+        </Label>
+        <Textarea
+          id="new-agent-description"
+          rows={2}
+          placeholder="Считает юнит-экономику, LTV, CAC и точку безубыточности по данным компании"
+          value={value.description}
+          onChange={(event) => onChange({ ...value, description: event.target.value })}
+        />
+      </div>
+
+      <div>
+        <Label htmlFor="new-agent-prompt">Системный промпт</Label>
+        <Textarea
+          id="new-agent-prompt"
+          rows={12}
+          className="font-caption text-14"
+          placeholder="Опишите роль агента, порядок работы и формат результата."
+          value={value.system_prompt}
+          onChange={(event) => onChange({ ...value, system_prompt: event.target.value })}
+        />
+      </div>
+
+      <div>
+        <Label htmlFor="new-agent-model">Модель</Label>
+        <Select
+          id="new-agent-model"
+          value={value.model_id}
+          onChange={(event) => onChange({ ...value, model_id: event.target.value })}
+        >
+          <option value="">Модель по умолчанию</option>
+          {models.map((model) => (
+            <option key={model.id} value={model.id}>
+              {model.label}
+            </option>
+          ))}
+        </Select>
+      </div>
+
+      <div className="flex items-center gap-3 border-t border-border pt-4">
+        <Button onClick={onSubmit} disabled={!canSubmit || pending}>
+          {pending ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <Plus className="h-4 w-4" />
+          )}
+          Создать агента
+        </Button>
+        <span className="text-12 text-muted-foreground">
+          Инструменты и базы знаний подключаются после создания.
+        </span>
+      </div>
+    </div>
+  );
+}
+
+type NewAgentFormValue = {
+  key: string;
+  name: string;
+  description: string;
+  category: string;
+  system_prompt: string;
+  model_id: string;
+};
 
 /** Набор переключаемых связей агента с отображением текущего состояния. */
 function ToggleGroup({

@@ -13,11 +13,14 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, status
 from sqlalchemy import func, select
 
+from app.ai.providers.catalog import OpenRouterCatalog
 from app.api.deps import (
     AdminUser,
     AuditDep,
     DBDep,
     FileServiceDep,
+    RedisDep,
+    SettingsDep,
     client_ip,
 )
 from app.core.errors import ValidationError
@@ -36,15 +39,19 @@ from app.schemas.admin import (
     AgentOut,
     AgentToolsIn,
     AgentUpdateIn,
-    AIModelIn,
+    AIModelImportIn,
     AIModelOut,
     AIModelUpdateIn,
     AuditLogOut,
     AuditPage,
+    CatalogModelOut,
+    DocumentFromFileIn,
     DocumentOut,
     KnowledgeBaseIn,
     KnowledgeBaseOut,
     PlatformStatsOut,
+    StoredFileOut,
+    SyncResultOut,
     ToolIn,
     ToolOut,
     ToolUpdateIn,
@@ -268,23 +275,66 @@ async def delete_tool(
 # --- Модели -----------------------------------------------------------------
 
 
+def get_model_catalog(settings: SettingsDep, redis: RedisDep) -> OpenRouterCatalog:
+    return OpenRouterCatalog(
+        api_key=settings.openrouter_api_key,
+        base_url=settings.openrouter_base_url,
+        redis=redis,
+    )
+
+
+CatalogDep = Annotated[OpenRouterCatalog, Depends(get_model_catalog)]
+
+
 @router.get("/models", response_model=list[AIModelOut])
 async def list_models(admin: AdminUser, models: ModelAdminDep) -> list[AIModelOut]:
+    """Модели, подключённые к платформе и доступные для назначения агентам."""
     return [AIModelOut.model_validate(model) for model in await models.list_all()]
 
 
+@router.get("/models/catalog", response_model=list[CatalogModelOut])
+async def model_catalog(
+    admin: AdminUser,
+    models: ModelAdminDep,
+    catalog: CatalogDep,
+    query: str | None = Query(default=None, max_length=120),
+    refresh: bool = Query(default=False),
+) -> list[CatalogModelOut]:
+    """Каталог моделей OpenRouter, пригодных для агентов.
+
+    В списке только модели с текстовым входом-выходом и поддержкой вызова
+    инструментов: на остальных агент работать не сможет.
+    """
+    connected = await models.connected_keys()
+    needle = (query or "").strip().lower()
+
+    return [
+        CatalogModelOut(**item.to_dict(), is_connected=item.model_key in connected)
+        for item in await catalog.list_agent_models(refresh=refresh)
+        if not needle or needle in item.model_key.lower() or needle in item.display_name.lower()
+    ]
+
+
 @router.post("/models", response_model=AIModelOut, status_code=status.HTTP_201_CREATED)
-async def create_model(
-    payload: AIModelIn,
+async def import_model(
+    payload: AIModelImportIn,
     request: Request,
     admin: AdminUser,
     models: ModelAdminDep,
+    catalog: CatalogDep,
     audit: AuditDep,
 ) -> AIModelOut:
-    """Добавляет модель. Цены задаются за 1M токенов — по ним считается стоимость."""
-    model = await models.create(payload.model_dump())
+    """Подключает модель из каталога OpenRouter вместе с её ценами."""
+    catalog_model = await catalog.find(payload.model_key)
+    if catalog_model is None:
+        raise ValidationError(
+            "Модель не найдена в каталоге OpenRouter или не подходит для агентов",
+            details={"model_key": payload.model_key},
+        )
+
+    model = await models.import_from_catalog(catalog_model)
     await audit.record(
-        AuditAction.model_created,
+        AuditAction.model_imported,
         actor_user_id=admin.id,
         target_type="model",
         target_id=model.id,
@@ -292,6 +342,26 @@ async def create_model(
         payload={"model_key": model.model_key},
     )
     return AIModelOut.model_validate(model)
+
+
+@router.post("/models/sync", response_model=SyncResultOut)
+async def sync_model_prices(
+    request: Request,
+    admin: AdminUser,
+    models: ModelAdminDep,
+    catalog: CatalogDep,
+    audit: AuditDep,
+) -> SyncResultOut:
+    """Обновляет цены подключённых моделей по актуальному каталогу."""
+    updated = await models.sync_prices(await catalog.list_agent_models(refresh=True))
+    await audit.record(
+        AuditAction.model_updated,
+        actor_user_id=admin.id,
+        target_type="model",
+        ip_address=client_ip(request),
+        payload={"synced": updated},
+    )
+    return SyncResultOut(updated=updated, message=f"Цены обновлены у {updated} моделей")
 
 
 @router.patch("/models/{model_id}", response_model=AIModelOut)
@@ -446,6 +516,62 @@ async def upload_document(
         target_id=document.id,
         ip_address=client_ip(request),
         payload={"title": document.title},
+    )
+    return DocumentOut.model_validate(document)
+
+
+@router.get("/knowledge-bases/{base_id}/available-files", response_model=list[StoredFileOut])
+async def list_reusable_files(
+    base_id: UUID, admin: AdminUser, knowledge: KnowledgeAdminDep
+) -> list[StoredFileOut]:
+    """Ранее загруженные файлы, которые можно подключить к этой базе знаний.
+
+    Уже подключённые к базе файлы помечены — повторно добавить их нельзя.
+    """
+    base = await knowledge.get_base(base_id)
+    attached = {
+        document.file_id for document in await knowledge.list_documents(base_id) if document.file_id
+    }
+    return [
+        StoredFileOut(
+            id=stored.id,
+            filename=stored.filename,
+            content_type=stored.content_type,
+            size_bytes=stored.size_bytes,
+            created_at=stored.created_at,
+            is_attached=stored.id in attached,
+        )
+        for stored in await knowledge.reusable_files(company_id=base.company_id)
+    ]
+
+
+@router.post(
+    "/knowledge-bases/{base_id}/documents/from-file",
+    response_model=DocumentOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def attach_existing_document(
+    base_id: UUID,
+    payload: DocumentFromFileIn,
+    request: Request,
+    admin: AdminUser,
+    knowledge: KnowledgeAdminDep,
+    audit: AuditDep,
+) -> DocumentOut:
+    """Подключает к базе знаний уже загруженный файл — без повторной загрузки."""
+    document = await knowledge.attach_existing_file(
+        knowledge_base_id=base_id, file_id=payload.file_id, title=payload.title
+    )
+    await enqueue_document_ingestion(document.id)
+
+    await audit.record(
+        AuditAction.document_uploaded,
+        actor_user_id=admin.id,
+        company_id=document.company_id,
+        target_type="document",
+        target_id=document.id,
+        ip_address=client_ip(request),
+        payload={"title": document.title, "reused_file_id": str(payload.file_id)},
     )
     return DocumentOut.model_validate(document)
 

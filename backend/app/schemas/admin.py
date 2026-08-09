@@ -14,27 +14,47 @@ from app.schemas.common import APIModel
 # --- Модели -----------------------------------------------------------------
 
 
-class AIModelIn(BaseModel):
-    provider: str = Field(default="openrouter", max_length=64)
+class AIModelImportIn(BaseModel):
+    """Подключение модели из каталога OpenRouter.
+
+    Ничего, кроме идентификатора, вводить не нужно: название, цены, размер
+    контекста и поддержку инструментов система читает из каталога провайдера.
+    Так прайс в системе всегда совпадает с прайсом, по которому выставляется
+    счёт, а администратор не может ошибиться на порядок в цене.
+    """
+
     model_key: str = Field(min_length=1, max_length=200)
-    display_name: str = Field(min_length=1, max_length=200)
-    description: str | None = None
-    input_price_per_1m: float = Field(default=0.0, ge=0)
-    output_price_per_1m: float = Field(default=0.0, ge=0)
-    context_window: int = Field(default=128_000, gt=0)
-    max_output_tokens: int = Field(default=8192, gt=0)
-    supports_tools: bool = True
-    supports_json_mode: bool = True
-    is_active: bool = True
-    is_default: bool = False
+
+
+class CatalogModelOut(BaseModel):
+    """Модель каталога OpenRouter, пригодная для агентов."""
+
+    model_key: str
+    display_name: str
+    description: str
+    input_price_per_1m: float
+    output_price_per_1m: float
+    context_window: int
+    max_output_tokens: int
+    supports_tools: bool
+    supports_json_mode: bool
+    #: Уже подключена к платформе и доступна для назначения агентам.
+    is_connected: bool = False
+
+
+class SyncResultOut(BaseModel):
+    """Итог синхронизации каталога."""
+
+    updated: int
+    message: str
 
 
 class AIModelUpdateIn(BaseModel):
-    """Частичное обновление модели.
+    """Частичное обновление подключённой модели.
 
-    Отдельная схема нужна, потому что `AIModelIn` требует `model_key` и
-    `display_name`: обновление одного флага (например, «сделать моделью по
-    умолчанию») с ней возвращало бы 422.
+    Через каталог приходят название и цены, а здесь администратор меняет то,
+    что относится к использованию модели на платформе: активность и признак
+    модели по умолчанию.
     """
 
     display_name: str | None = Field(default=None, max_length=200)
@@ -242,6 +262,25 @@ class KnowledgeBaseOut(APIModel):
     is_active: bool
     document_count: int
     created_at: datetime
+
+
+class DocumentFromFileIn(BaseModel):
+    """Подключение к базе знаний уже загруженного файла."""
+
+    file_id: uuid.UUID
+    title: str | None = Field(default=None, max_length=500)
+
+
+class StoredFileOut(BaseModel):
+    """Файл из хранилища, доступный для переиспользования."""
+
+    id: uuid.UUID
+    filename: str
+    content_type: str
+    size_bytes: int
+    created_at: datetime
+    #: Уже подключён к этой базе знаний.
+    is_attached: bool = False
 
 
 class DocumentOut(APIModel):

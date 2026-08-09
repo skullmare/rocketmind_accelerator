@@ -156,6 +156,7 @@ class ConversationMemory:
             ),
             binding,
             context="memory:compaction",
+            agent_key="alex",
         )
 
         last_position = batch[-1].position

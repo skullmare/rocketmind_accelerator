@@ -4,8 +4,12 @@
  * Боковая навигация.
  *
  * Информационная архитектура сознательно плоская: проекты (основная работа),
- * команда агентов, компания, использование. Админ-панель — отдельный раздел,
+ * команда агентов, компания, биллинг. Админ-панель — отдельный раздел,
  * видимый только администратору платформы.
+ *
+ * Переключатель компаний в шапке — не украшение: у каждой компании свой
+ * баланс, свои проекты и свой контекст, поэтому смена компании меняет всё
+ * рабочее пространство, и создание новой компании живёт здесь же.
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -13,10 +17,13 @@ import {
   Building2,
   ChevronDown,
   LayoutGrid,
-  LogOut,
+  Loader2,
   MessageSquarePlus,
+  Plus,
   Settings2,
   Sparkles,
+  UserRound,
+  Wallet,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -24,6 +31,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
 import { useCurrentCompany, useSession } from "@/lib/store";
 import { cn, formatRelative } from "@/lib/utils";
@@ -32,6 +40,7 @@ const NAV_ITEMS = [
   { href: "/dashboard", label: "Проекты", icon: LayoutGrid },
   { href: "/agents", label: "Команда агентов", icon: Sparkles },
   { href: "/company", label: "Компания", icon: Building2 },
+  { href: "/billing", label: "Биллинг", icon: Wallet },
 ] as const;
 
 export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
@@ -41,11 +50,12 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
 
   const user = useSession((state) => state.user);
   const companies = useSession((state) => state.companies);
+  const setCompanies = useSession((state) => state.setCompanies);
   const setCurrentCompany = useSession((state) => state.setCurrentCompany);
-  const reset = useSession((state) => state.reset);
   const current = useCurrentCompany();
 
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [newCompanyName, setNewCompanyName] = useState<string | null>(null);
 
   const projects = useQuery({
     queryKey: ["projects", current?.company.id],
@@ -54,8 +64,7 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   });
 
   const createProject = useMutation({
-    mutationFn: () =>
-      api.projects.create(current!.company.id, { name: "Новый проект" }),
+    mutationFn: () => api.projects.create(current!.company.id, { name: "Новый проект" }),
     onSuccess: (project) => {
       void queryClient.invalidateQueries({ queryKey: ["projects"] });
       onNavigate?.();
@@ -64,10 +73,28 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
     onError: (error: Error) => toast.error(error.message),
   });
 
-  const logout = async () => {
-    await api.auth.logout().catch(() => undefined);
-    reset();
-    router.replace("/login");
+  const createCompany = useMutation({
+    mutationFn: () => api.companies.create({ name: (newCompanyName ?? "").trim() }),
+    onSuccess: async (company) => {
+      toast.success(`Компания «${company.name}» создана`);
+      // Список компаний перечитывается с сервера: он же приносит роль
+      // пользователя в новой компании.
+      setCompanies(await api.companies.list());
+      setCurrentCompany(company.id);
+      setNewCompanyName(null);
+      setSwitcherOpen(false);
+      router.push("/company");
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
+  const switchCompany = (companyId: string) => {
+    setCurrentCompany(companyId);
+    setSwitcherOpen(false);
+    setNewCompanyName(null);
+    // Данные предыдущей компании больше не относятся к делу.
+    void queryClient.invalidateQueries();
+    router.push("/dashboard");
   };
 
   return (
@@ -100,11 +127,7 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
                 <button
                   key={item.company.id}
                   type="button"
-                  onClick={() => {
-                    setCurrentCompany(item.company.id);
-                    setSwitcherOpen(false);
-                    router.push("/dashboard");
-                  }}
+                  onClick={() => switchCompany(item.company.id)}
                   className={cn(
                     "block w-full px-3 py-2 text-left text-14 transition-colors duration-fast ease-standard hover:bg-rm-gray-2",
                     item.company.id === current?.company.id && "bg-rm-gray-1 font-medium",
@@ -114,6 +137,54 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
                   <span className="text-12 text-muted-foreground">{item.role}</span>
                 </button>
               ))}
+
+              <div className="border-t border-border p-2">
+                {newCompanyName === null ? (
+                  <button
+                    type="button"
+                    onClick={() => setNewCompanyName("")}
+                    className="flex w-full items-center gap-2 rounded-sm px-1 py-1.5 text-left text-14 text-muted-foreground transition-colors duration-fast ease-standard hover:bg-rm-gray-2 hover:text-foreground"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Новая компания
+                  </button>
+                ) : (
+                  <div className="space-y-2">
+                    <Input
+                      autoFocus
+                      className="h-8 px-2 text-14"
+                      placeholder="Название компании"
+                      value={newCompanyName}
+                      onChange={(event) => setNewCompanyName(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && newCompanyName.trim()) {
+                          createCompany.mutate();
+                        }
+                        if (event.key === "Escape") setNewCompanyName(null);
+                      }}
+                    />
+                    <div className="flex gap-2">
+                      <Button
+                        size="xs"
+                        className="flex-1"
+                        disabled={!newCompanyName.trim() || createCompany.isPending}
+                        onClick={() => createCompany.mutate()}
+                      >
+                        {createCompany.isPending ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : null}
+                        Создать
+                      </Button>
+                      <Button size="xs" variant="ghost" onClick={() => setNewCompanyName(null)}>
+                        Отмена
+                      </Button>
+                    </div>
+                    <p className="text-12 text-muted-foreground">
+                      У новой компании свой баланс и свои проекты.
+                    </p>
+                  </div>
+                )}
+              </div>
             </div>
           ) : null}
         </div>
@@ -191,7 +262,9 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
                 )}
               >
                 <span className="block truncate">{project.name}</span>
-                <span className="text-12 text-muted-foreground">{formatRelative(last_activity)}</span>
+                <span className="text-12 text-muted-foreground">
+                  {formatRelative(last_activity)}
+                </span>
               </Link>
             );
           })}
@@ -206,17 +279,22 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
 
       {/* Пользователь */}
       <div className="border-t border-sidebar-border p-3">
-        <div className="flex items-center gap-2 px-1">
+        <Link
+          href="/profile"
+          onClick={onNavigate}
+          className={cn(
+            "flex items-center gap-2 rounded-sm px-1 py-1.5 transition-colors duration-fast ease-standard hover:bg-sidebar-accent",
+            pathname === "/profile" && "bg-sidebar-accent",
+          )}
+        >
+          <UserRound className="h-4 w-4 shrink-0 text-muted-foreground" />
           <div className="min-w-0 flex-1">
             <p className="truncate text-14 text-foreground">{user?.full_name ?? user?.email}</p>
-            {user?.full_name ? (
-              <p className="truncate text-12 text-muted-foreground">{user.email}</p>
-            ) : null}
+            <p className="truncate text-12 text-muted-foreground">
+              {user?.full_name ? user.email : "Личный кабинет"}
+            </p>
           </div>
-          <Button variant="ghost" size="icon-sm" onClick={logout} aria-label="Выйти">
-            <LogOut className="h-4 w-4" />
-          </Button>
-        </div>
+        </Link>
       </div>
     </div>
   );

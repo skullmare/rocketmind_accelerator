@@ -1,9 +1,18 @@
 "use client";
 
-/** Базы знаний: создание, загрузка документов, статус индексации. */
+/**
+ * Базы знаний: создание и удаление баз, загрузка, переиспользование и
+ * удаление документов.
+ *
+ * Один и тот же файл может понадобиться нескольким базам знаний — например,
+ * методология и в общей базе платформы, и в базе конкретного направления.
+ * Загружать его дважды незачем: файл уже лежит в хранилище, и в новую базу
+ * он добавляется ссылкой. Заново выполняется только индексация — у каждой
+ * базы свои параметры нарезки и своя коллекция векторов.
+ */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Loader2, Plus, Upload } from "lucide-react";
+import { Library, Link2, Loader2, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -13,7 +22,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
-import { cn } from "@/lib/utils";
+import type { AdminKnowledgeBase } from "@/lib/types";
+import { cn, formatBytes, formatRelative } from "@/lib/utils";
 
 /** Статус документа — цветовая кодировка бейджами в стиле `subtle`. */
 const STATUS_VARIANTS = {
@@ -27,6 +37,7 @@ export default function AdminKnowledgePage() {
   const queryClient = useQueryClient();
   const [selectedBase, setSelectedBase] = useState<string | null>(null);
   const [form, setForm] = useState({ name: "", slug: "" });
+  const [libraryOpen, setLibraryOpen] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const bases = useQuery({
@@ -41,12 +52,22 @@ export default function AdminKnowledgePage() {
     // Индексация идёт в фоне — обновляем список, пока есть незавершённые документы.
     refetchInterval: (query) => {
       const rows = query.state.data ?? [];
-      const pending = rows.some((row) =>
-        ["pending", "processing"].includes(String(row.status)),
-      );
+      const pending = rows.some((row) => ["pending", "processing"].includes(row.status));
       return pending ? 3000 : false;
     },
   });
+
+  const library = useQuery({
+    queryKey: ["kb-available-files", selectedBase],
+    queryFn: () => api.admin.availableFiles(selectedBase!),
+    enabled: Boolean(selectedBase) && libraryOpen,
+  });
+
+  const refreshDocuments = () => {
+    void queryClient.invalidateQueries({ queryKey: ["documents", selectedBase] });
+    void queryClient.invalidateQueries({ queryKey: ["kb-available-files", selectedBase] });
+    void queryClient.invalidateQueries({ queryKey: ["knowledge-bases"] });
+  };
 
   const createBase = useMutation({
     // Идентификатор необязателен: сервер построит его из названия.
@@ -63,14 +84,62 @@ export default function AdminKnowledgePage() {
     onError: (error: Error) => toast.error(error.message),
   });
 
+  const deleteBase = useMutation({
+    mutationFn: (baseId: string) => api.admin.deleteKnowledgeBase(baseId),
+    onSuccess: (_result, baseId) => {
+      toast.success("База знаний удалена");
+      if (baseId === selectedBase) setSelectedBase(null);
+      void queryClient.invalidateQueries({ queryKey: ["knowledge-bases"] });
+      // Агенты показывают подключённые базы — их список тоже устарел.
+      void queryClient.invalidateQueries({ queryKey: ["admin-agents"] });
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
   const upload = useMutation({
     mutationFn: (file: File) => api.admin.uploadDocument(selectedBase!, file),
     onSuccess: () => {
       toast.success("Документ загружен, идёт индексация");
-      void queryClient.invalidateQueries({ queryKey: ["documents", selectedBase] });
+      refreshDocuments();
     },
     onError: (error: Error) => toast.error(error.message),
   });
+
+  const attachFile = useMutation({
+    mutationFn: (fileId: string) => api.admin.attachFile(selectedBase!, fileId),
+    onSuccess: () => {
+      toast.success("Документ подключён, идёт индексация");
+      refreshDocuments();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
+  const deleteDocument = useMutation({
+    mutationFn: (documentId: string) => api.admin.deleteDocument(documentId),
+    onSuccess: () => {
+      toast.success("Документ удалён из базы знаний");
+      refreshDocuments();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
+  const reindex = useMutation({
+    mutationFn: (documentId: string) => api.admin.reindexDocument(documentId),
+    onSuccess: () => {
+      toast.success("Переиндексация запущена");
+      refreshDocuments();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
+  /** Удаление базы знаний необратимо — подтверждаем явно. */
+  const confirmDeleteBase = (base: AdminKnowledgeBase) => {
+    const message =
+      `Удалить базу знаний «${base.name}»?\n\n` +
+      `Будут удалены её документы (${base.document_count}) и векторный индекс. ` +
+      "Сами файлы останутся в хранилище — их можно подключить к другой базе.";
+    if (window.confirm(message)) deleteBase.mutate(base.id);
+  };
 
   return (
     <div className="grid gap-6 lg:grid-cols-[320px_1fr]">
@@ -82,24 +151,44 @@ export default function AdminKnowledgePage() {
           <CardContent className="space-y-1">
             {bases.isLoading ? (
               <Skeleton className="h-20" />
+            ) : (bases.data ?? []).length === 0 ? (
+              <p className="py-4 text-14 text-muted-foreground">
+                Баз знаний пока нет. Создайте первую ниже.
+              </p>
             ) : (
               (bases.data ?? []).map((base) => (
-                <button
+                <div
                   key={base.id}
-                  type="button"
-                  onClick={() => setSelectedBase(base.id)}
                   className={cn(
-                    "w-full rounded-sm border px-3 py-2 text-left text-14 transition-colors duration-fast ease-standard",
+                    "flex items-center gap-1 rounded-sm border px-1 transition-colors duration-fast ease-standard",
                     base.id === selectedBase
                       ? "border-ring bg-yellow-900"
                       : "border-border hover:border-rm-gray-4 hover:bg-rm-gray-1",
                   )}
                 >
-                  <span className="block font-medium">{base.name}</span>
-                  <span className="text-12 text-muted-foreground">
-                    {base.company_id ? "компания" : "глобальная"} · {base.document_count} документов
-                  </span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedBase(base.id)}
+                    className="min-w-0 flex-1 px-2 py-2 text-left text-14"
+                  >
+                    <span className="block truncate font-medium">{base.name}</span>
+                    <span className="text-12 text-muted-foreground">
+                      {base.company_id ? "компания" : "глобальная"} · {base.document_count}{" "}
+                      документов
+                    </span>
+                  </button>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="shrink-0"
+                    disabled={deleteBase.isPending}
+                    onClick={() => confirmDeleteBase(base)}
+                    aria-label={`Удалить базу знаний ${base.name}`}
+                    title="Удалить базу знаний"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
               ))
             )}
           </CardContent>
@@ -145,68 +234,155 @@ export default function AdminKnowledgePage() {
         </Card>
       </div>
 
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between">
-          <CardTitle>Документы</CardTitle>
-          {selectedBase ? (
-            <>
-              <input
-                ref={fileRef}
-                type="file"
-                className="hidden"
-                accept=".pdf,.docx,.xlsx,.csv,.txt,.md"
-                onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  if (file) upload.mutate(file);
-                  event.target.value = "";
-                }}
-              />
-              <Button size="sm" onClick={() => fileRef.current?.click()} disabled={upload.isPending}>
-                {upload.isPending ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Upload className="h-3.5 w-3.5" />
-                )}
-                Загрузить
-              </Button>
-            </>
-          ) : null}
-        </CardHeader>
-        <CardContent>
-          {!selectedBase ? (
-            <p className="py-12 text-center text-14 text-muted-foreground">
-              Выберите базу знаний слева.
-            </p>
-          ) : documents.isLoading ? (
-            <Skeleton className="h-24" />
-          ) : (documents.data ?? []).length === 0 ? (
-            <p className="py-12 text-center text-14 text-muted-foreground">
-              В базе пока нет документов.
-            </p>
-          ) : (
-            <ul className="divide-y divide-border">
-              {(documents.data ?? []).map((document) => {
-                const status = String(document.status) as keyof typeof STATUS_VARIANTS;
-                return (
-                  <li
-                    key={String(document.id)}
-                    className="flex items-center justify-between py-3"
-                  >
+      <div className="space-y-4">
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between gap-2">
+            <CardTitle>Документы</CardTitle>
+            {selectedBase ? (
+              <div className="flex items-center gap-2">
+                <input
+                  ref={fileRef}
+                  type="file"
+                  className="hidden"
+                  accept=".pdf,.docx,.xlsx,.csv,.txt,.md"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    if (file) upload.mutate(file);
+                    event.target.value = "";
+                  }}
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setLibraryOpen((value) => !value)}
+                >
+                  <Library className="h-3.5 w-3.5" />
+                  Из загруженных
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={() => fileRef.current?.click()}
+                  disabled={upload.isPending}
+                >
+                  {upload.isPending ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="h-3.5 w-3.5" />
+                  )}
+                  Загрузить
+                </Button>
+              </div>
+            ) : null}
+          </CardHeader>
+          <CardContent>
+            {!selectedBase ? (
+              <p className="py-12 text-center text-14 text-muted-foreground">
+                Выберите базу знаний слева.
+              </p>
+            ) : documents.isLoading ? (
+              <Skeleton className="h-24" />
+            ) : (documents.data ?? []).length === 0 ? (
+              <p className="py-12 text-center text-14 text-muted-foreground">
+                В базе пока нет документов.
+              </p>
+            ) : (
+              <ul className="divide-y divide-border">
+                {(documents.data ?? []).map((document) => (
+                  <li key={document.id} className="flex items-center justify-between gap-3 py-3">
                     <div className="min-w-0">
-                      <p className="truncate text-14 font-medium text-foreground">{String(document.title)}</p>
+                      <p className="truncate text-14 font-medium text-foreground">
+                        {document.title}
+                      </p>
                       <p className="text-12 text-muted-foreground">
-                        {String(document.chunk_count)} фрагментов
-                        {document.error_message ? ` · ${String(document.error_message)}` : ""}
+                        {document.chunk_count} фрагментов
+                        {document.error_message ? ` · ${document.error_message}` : ""}
                       </p>
                     </div>
-                    <Badge variant={STATUS_VARIANTS[status] ?? "neutral"}>{status}</Badge>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <Badge variant={STATUS_VARIANTS[document.status] ?? "neutral"}>
+                        {document.status}
+                      </Badge>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        disabled={reindex.isPending}
+                        onClick={() => reindex.mutate(document.id)}
+                        aria-label={`Переиндексировать ${document.title}`}
+                        title="Переиндексировать"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        disabled={deleteDocument.isPending}
+                        onClick={() => deleteDocument.mutate(document.id)}
+                        aria-label={`Удалить документ ${document.title}`}
+                        title="Удалить из базы знаний"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
                   </li>
-                );
-              })}
-            </ul>
-          )}
-        </CardContent>
-      </Card>
+                ))}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Библиотека ранее загруженных файлов */}
+        {selectedBase && libraryOpen ? (
+          <Card>
+            <CardHeader>
+              <CardTitle>Ранее загруженные файлы</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <p className="mb-3 text-12 text-muted-foreground">
+                Файл уже в хранилище — в эту базу знаний он добавляется ссылкой,
+                загружать его повторно не нужно.
+              </p>
+
+              {library.isLoading ? (
+                <Skeleton className="h-24" />
+              ) : (library.data ?? []).length === 0 ? (
+                <p className="py-8 text-center text-14 text-muted-foreground">
+                  Подходящих файлов нет: у этой базы знаний свой владелец, и
+                  переиспользовать можно только его файлы.
+                </p>
+              ) : (
+                <ul className="max-h-[40vh] divide-y divide-border overflow-y-auto pr-1">
+                  {(library.data ?? []).map((file) => (
+                    <li key={file.id} className="flex items-center justify-between gap-3 py-3">
+                      <div className="min-w-0">
+                        <p className="truncate text-14 text-foreground">{file.filename}</p>
+                        <p className="text-12 text-muted-foreground">
+                          {formatBytes(file.size_bytes)} · {formatRelative(file.created_at)}
+                        </p>
+                      </div>
+                      {file.is_attached ? (
+                        <span className="shrink-0 text-12 text-muted-foreground">
+                          уже в базе
+                        </span>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="shrink-0"
+                          disabled={attachFile.isPending}
+                          onClick={() => attachFile.mutate(file.id)}
+                        >
+                          <Link2 className="h-3.5 w-3.5" />
+                          Подключить
+                        </Button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+        ) : null}
+      </div>
     </div>
   );
 }

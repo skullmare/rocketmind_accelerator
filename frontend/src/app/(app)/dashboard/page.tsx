@@ -1,6 +1,6 @@
 "use client";
 
-/** Дашборд: проекты компании и текущее потребление. */
+/** Дашборд: проекты компании, её баланс и расход за месяц. */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LayoutGrid, MessageSquare, Plus, Wallet } from "lucide-react";
@@ -14,7 +14,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import { useCurrentCompany } from "@/lib/store";
-import { formatCost, formatRelative } from "@/lib/utils";
+import { cn, formatRelative, formatRub } from "@/lib/utils";
 
 export default function DashboardPage() {
   const router = useRouter();
@@ -28,9 +28,15 @@ export default function DashboardPage() {
     enabled: Boolean(companyId),
   });
 
-  const usage = useQuery({
-    queryKey: ["usage", companyId],
-    queryFn: () => api.companies.usage(companyId!),
+  const balance = useQuery({
+    queryKey: ["balance", companyId],
+    queryFn: () => api.billing.balance(companyId!),
+    enabled: Boolean(companyId),
+  });
+
+  const summary = useQuery({
+    queryKey: ["billing-summary", companyId],
+    queryFn: () => api.billing.summary(companyId!),
     enabled: Boolean(companyId),
   });
 
@@ -58,26 +64,44 @@ export default function DashboardPage() {
         </Button>
       </div>
 
-      {/* Потребление */}
-      {usage.data ? (
+      {/* Баланс и расход: тарифов нет, работу ограничивает только баланс */}
+      {balance.data ? (
         <div className="mb-8 grid gap-4 sm:grid-cols-3">
           <StatCard
-            label="Тариф"
-            value={usage.data.plan.toUpperCase()}
-            hint={`${usage.data.projects} из ${usage.data.limits.max_projects} проектов`}
-          />
-          <StatCard
-            label="Запусков в этом месяце"
-            value={String(usage.data.runs_this_month)}
-            hint={`осталось ${usage.data.runs_left}`}
-          />
-          <StatCard
-            label="Расход на AI"
-            value={formatCost(usage.data.cost_this_month_usd)}
-            hint={`бюджет ${formatCost(usage.data.limits.max_cost_usd_per_month)}`}
+            label="Баланс компании"
+            value={formatRub(balance.data.amount_rub)}
+            hint={
+              balance.data.amount_rub > 0
+                ? "списывается за каждый вызов модели"
+                : "пополните баланс, чтобы продолжить работу"
+            }
             icon={<Wallet className="h-4 w-4 text-muted-foreground" />}
+            alarming={balance.data.amount_rub <= 0}
+          />
+          <StatCard
+            label="Расход за 30 дней"
+            value={formatRub(summary.data?.cost_rub ?? 0)}
+            hint={`${summary.data?.calls ?? 0} вызовов моделей`}
+          />
+          <StatCard
+            label="Запусков за 30 дней"
+            value={String(summary.data?.runs ?? 0)}
+            hint={`${projects.data?.length ?? 0} активных проектов`}
           />
         </div>
+      ) : null}
+
+      {balance.data && balance.data.amount_rub <= 0 ? (
+        <Card className="mb-8">
+          <CardContent className="flex flex-wrap items-center justify-between gap-3 py-4">
+            <p className="text-14 text-foreground">
+              Баланс исчерпан: Alex не сможет взять новую задачу, пока вы не пополните счёт.
+            </p>
+            <Link href="/billing">
+              <Button size="sm">Пополнить баланс</Button>
+            </Link>
+          </CardContent>
+        </Card>
       ) : null}
 
       {/* Проекты */}
@@ -134,11 +158,13 @@ function StatCard({
   value,
   hint,
   icon,
+  alarming = false,
 }: {
   label: string;
   value: string;
   hint: string;
   icon?: React.ReactNode;
+  alarming?: boolean;
 }) {
   return (
     <Card>
@@ -149,7 +175,12 @@ function StatCard({
           </span>
           {icon}
         </div>
-        <p className="mt-2 font-heading text-24 font-bold uppercase tracking-[-0.01em] text-foreground">
+        <p
+          className={cn(
+            "mt-2 font-heading text-24 font-bold uppercase tracking-[-0.01em]",
+            alarming ? "text-destructive" : "text-foreground",
+          )}
+        >
           {value}
         </p>
         <p className="mt-0.5 text-12 text-muted-foreground">{hint}</p>

@@ -44,6 +44,36 @@ export function formatCost(usd: number): string {
   return `$${usd.toFixed(2)}`;
 }
 
+/**
+ * Сумма в рублях.
+ *
+ * Точность подбирается под величину: баланс и пополнения показываются до
+ * копеек, а стоимость одного вызова модели бывает меньше копейки — округлив
+ * её до копеек, мы показали бы пользователю сплошные нули.
+ */
+export function formatRub(amount: number): string {
+  const fractionDigits = Math.abs(amount) > 0 && Math.abs(amount) < 1 ? 4 : 2;
+  return `${amount.toLocaleString("ru-RU", {
+    minimumFractionDigits: fractionDigits,
+    maximumFractionDigits: fractionDigits,
+  })} ₽`;
+}
+
+/** Количество токенов с разделителями разрядов. */
+export function formatTokens(tokens: number): string {
+  return tokens.toLocaleString("ru-RU");
+}
+
+/** Дата и время в местном формате — для журналов биллинга. */
+export function formatDateTime(iso: string): string {
+  return new Date(iso).toLocaleString("ru-RU", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 /** Инициалы для аватарки-заглушки. */
 export function initials(value: string): string {
   return value

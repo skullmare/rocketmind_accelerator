@@ -18,7 +18,6 @@ from uuid import UUID
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.billing.quota import QuotaService
 from app.core.config import Settings
 from app.core.logging import get_logger
 from app.db.models import FileScanStatus, StoredFile, User
@@ -36,12 +35,10 @@ class FileService:
         session: AsyncSession,
         storage: S3Storage,
         settings: Settings,
-        quota: QuotaService,
     ) -> None:
         self._session = session
         self._storage = storage
         self._settings = settings
-        self._quota = quota
 
     async def upload(
         self,
@@ -56,7 +53,7 @@ class FileService:
         """Проверяет файл, кладёт в хранилище и создаёт запись.
 
         `company_id = None` — загрузка платформы (глобальная база знаний):
-        квоты компаний к ней не применяются, потому что владельца-компании нет.
+        такой файл принадлежит не компании, а самой платформе.
         """
         validated = validate_upload(
             data=data,
@@ -64,8 +61,6 @@ class FileService:
             declared_content_type=content_type,
             max_size_bytes=self._settings.max_upload_size_bytes,
         )
-        if company_id is not None:
-            await self._quota.assert_can_upload(company_id, validated.size_bytes)
 
         existing = await self._find_by_checksum(company_id, validated.checksum)
         if existing is not None:
