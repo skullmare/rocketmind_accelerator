@@ -12,8 +12,26 @@ import { Timeline } from "@/components/chat/timeline";
 import { AgentAvatar } from "@/components/ui/agent-avatar";
 import { Badge } from "@/components/ui/badge";
 import { ALEX_KEY, useAgentProfile } from "@/hooks/use-agent-profile";
-import type { Message, TimelineNode } from "@/lib/types";
+import type { Artifact, Attachment, Message, TimelineNode } from "@/lib/types";
 import { cn, formatCost, formatRelative } from "@/lib/utils";
+
+/**
+ * Оставляет по одной записи на идентификатор.
+ *
+ * Хранилище узнаёт повторную загрузку по контрольной сумме и отдаёт уже
+ * существующий файл, поэтому в старых сообщениях один и тот же `file_id`
+ * может встречаться дважды. React в таком списке ругается на неуникальный
+ * ключ и вправе выбросить одну из карточек.
+ */
+function uniqueBy<T>(items: T[], key: (item: T) => string): T[] {
+  const seen = new Set<string>();
+  return items.filter((item) => {
+    const id = key(item);
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
 
 /**
  * Реплика перерисовывается только когда меняется она сама.
@@ -43,18 +61,26 @@ export const MessageItem = memo(function MessageItem({
 });
 
 function UserMessage({ message }: { message: Message }) {
+  // Файлы можно отправить без единого слова. Пузырь под пустой текст
+  // рисовался чёрной полосой во всю ширину реплики — показываем только то,
+  // что пользователь действительно отправил.
+  const text = message.content.trim();
+  const attachments = uniqueBy<Attachment>(message.attachments, (item) => item.file_id);
+
   return (
     <div className="flex justify-end gap-2 py-3 animate-fade-in sm:gap-3">
       {/* На узком экране реплика занимает почти всю ширину: обрезать её до
           трёх четвертей там значит гонять текст в колонку из двух слов. */}
       <div className="min-w-0 max-w-[85%] sm:max-w-[75%]">
-        <div className="rounded-lg rounded-tr-sm bg-secondary px-4 py-2.5 text-16 leading-body text-secondary-foreground">
-          <p className="whitespace-pre-wrap break-words">{message.content}</p>
-        </div>
+        {text ? (
+          <div className="rounded-lg rounded-tr-sm bg-secondary px-4 py-2.5 text-16 leading-body text-secondary-foreground">
+            <p className="whitespace-pre-wrap break-words">{text}</p>
+          </div>
+        ) : null}
 
-        {message.attachments.length > 0 ? (
-          <div className="mt-2 flex flex-wrap justify-end gap-1.5">
-            {message.attachments.map((attachment) => (
+        {attachments.length > 0 ? (
+          <div className={cn("flex flex-wrap justify-end gap-1.5", text && "mt-2")}>
+            {attachments.map((attachment) => (
               <Badge key={attachment.file_id} variant="neutral" size="sm">
                 <Paperclip className="h-3 w-3" />
                 {attachment.filename}
@@ -88,6 +114,7 @@ function AssistantMessage({
   // меняет её в админке, и старые ответы не должны показывать старое лицо.
   const alex = useAgentProfile(ALEX_KEY);
   const nodes = timeline?.length ? timeline : message.timeline;
+  const artifacts = uniqueBy<Artifact>(message.artifacts, (item) => item.artifact_id);
   const failed = message.status === "failed";
   // Артефакты и текст ответа входят в пайплайн. Плоское содержимое остаётся
   // запасным путём: для сообщений без пайплайна и для сообщений об ошибке.
@@ -142,9 +169,9 @@ function AssistantMessage({
         ) : null}
 
         {/* Документы показываются отдельно, только если пайплайна нет. */}
-        {!hasPipeline && message.artifacts.length > 0 ? (
+        {!hasPipeline && artifacts.length > 0 ? (
           <div className="mt-3 space-y-2">
-            {message.artifacts.map((artifact) => (
+            {artifacts.map((artifact) => (
               <ArtifactCard key={artifact.artifact_id} artifact={artifact} />
             ))}
           </div>
