@@ -26,6 +26,13 @@ NAMING_CONVENTION = {
 class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
 
+    # Значения, которые вычисляет БД (`server_default`, `onupdate`), забираются
+    # сразу через RETURNING. Без этого после UPDATE атрибут остаётся
+    # «просроченным», и первое же обращение к нему из синхронного кода
+    # (например, при сборке Pydantic-DTO ответа) пытается сходить в БД вне
+    # greenlet-контекста и падает с MissingGreenlet.
+    __mapper_args__ = {"eager_defaults": True}
+
 
 class UUIDPrimaryKeyMixin:
     id: Mapped[uuid.UUID] = mapped_column(

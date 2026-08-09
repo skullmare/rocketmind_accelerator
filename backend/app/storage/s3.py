@@ -31,9 +31,14 @@ log = get_logger(__name__)
 
 @dataclass(frozen=True, slots=True)
 class UploadTarget:
-    """Куда положить объект."""
+    """Куда положить объект.
 
-    company_id: UUID
+    `company_id = None` — файл платформы (например, документ глобальной базы
+    знаний). Он лежит в отдельном префиксе `platform/`, поэтому политики по
+    префиксу `companies/` продолжают описывать ровно данные компаний.
+    """
+
+    company_id: UUID | None
     project_id: UUID | None
     filename: str
     kind: str = "uploads"
@@ -42,9 +47,8 @@ class UploadTarget:
         """Формирует ключ объекта: companies/{company}/{kind}/{date}/{uuid}_{name}."""
         today = datetime.now(UTC).strftime("%Y/%m/%d")
         scope = f"projects/{self.project_id}/" if self.project_id else ""
-        return (
-            f"companies/{self.company_id}/{scope}{self.kind}/{today}/{uuid4().hex}_{self.filename}"
-        )
+        owner = f"companies/{self.company_id}" if self.company_id else "platform"
+        return f"{owner}/{scope}{self.kind}/{today}/{uuid4().hex}_{self.filename}"
 
 
 class S3Storage:

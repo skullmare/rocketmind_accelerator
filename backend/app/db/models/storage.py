@@ -24,7 +24,8 @@ class StoredFile(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     __tablename__ = "files"
 
-    company_id: Mapped[uuid.UUID] = mapped_column(
+    # NULL — файл платформы, а не компании (документ глобальной базы знаний).
+    company_id: Mapped[uuid.UUID | None] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), index=True
     )
     project_id: Mapped[uuid.UUID | None] = mapped_column(
