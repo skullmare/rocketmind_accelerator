@@ -70,15 +70,14 @@ class Settings(BaseSettings):
     # Дешёвая модель по умолчанию для всех агентов: стоимость запусков
     # предсказуема, а модель конкретного агента меняется в админ-панели.
     default_model: str = "openai/gpt-4.1-mini"
-    planner_model: str = "openai/gpt-4.1-mini"
+    # Модель служебных задач: заголовки чатов, свёртка истории диалога.
     utility_model: str = "openai/gpt-4.1-mini"
 
-    # --- Embeddings ---------------------------------------------------------
-    # OpenRouter не отдаёт эмбеддинги, поэтому для векторного поиска
-    # используется отдельный OpenAI-совместимый endpoint.
-    embedding_api_key: str = ""
-    embedding_base_url: str = "https://api.openai.com/v1"
-    embedding_model: str = "text-embedding-3-small"
+    # Модель эмбеддингов — тоже из каталога OpenRouter.
+    embedding_model: str = "openai/text-embedding-3-small"
+    # Размерность должна совпадать с типом колонки `document_chunks.embedding`
+    # (см. EMBEDDING_DIM). Смена модели на другую размерность требует миграции
+    # и переиндексации баз знаний.
     embedding_dimensions: int = 1536
 
     # --- WebSearch ----------------------------------------------------------

@@ -41,7 +41,7 @@ make up        # поднимет всё окружение
 | Backend | Python 3.11, FastAPI, SQLAlchemy 2.0 (async), Alembic |
 | Данные | PostgreSQL 16 + pgvector, Redis 7 |
 | Фоновые задачи | arq |
-| AI | OpenRouter (единственный LLM-провайдер), Perplexity Sonar |
+| AI | OpenRouter (модели и эмбеддинги), Perplexity Sonar |
 | Файлы | S3: MinIO в разработке, Timeweb в production |
 | Инфраструктура | Docker Compose, nginx |
 

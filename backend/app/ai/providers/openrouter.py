@@ -15,7 +15,6 @@ from typing import Any
 import httpx
 
 from app.ai.providers.base import (
-    ChatMessage,
     CompletionRequest,
     CompletionResult,
     StreamChunk,
@@ -288,10 +287,18 @@ class _StreamAccumulator:
         )
 
 
-class OpenAICompatibleEmbeddingProvider:
-    """Провайдер эмбеддингов через OpenAI-совместимый `/embeddings`."""
+class OpenRouterEmbeddingProvider:
+    """Провайдер эмбеддингов через OpenRouter `/embeddings`.
 
-    name = "openai-compatible"
+    Используются тот же ключ и тот же адрес, что и для языковых моделей:
+    отдельный сервис эмбеддингов не нужен.
+
+    Ответ имеет формат OpenAI (`data[].embedding`, `data[].index`). Порядок
+    элементов в ответе не гарантирован, поэтому сортируем по `index` — иначе
+    векторы перепутаются местами с исходными фрагментами документа.
+    """
+
+    name = "openrouter"
 
     def __init__(
         self,
@@ -303,7 +310,7 @@ class OpenAICompatibleEmbeddingProvider:
         timeout_seconds: float = 60.0,
     ) -> None:
         if not api_key:
-            raise ValueError("EMBEDDING_API_KEY не задан")
+            raise ValueError("OPENROUTER_API_KEY не задан")
         self._model = model
         self.dimensions = dimensions
         self._client = build_api_client(
@@ -318,35 +325,33 @@ class OpenAICompatibleEmbeddingProvider:
     async def embed(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
+
         try:
             response = await self._client.post(
-                "/embeddings", json={"model": self._model, "input": texts}
+                "/embeddings",
+                json={"model": self._model, "input": texts, "encoding_format": "float"},
             )
         except httpx.HTTPError as exc:
             raise ExternalServiceError("Ошибка сервиса эмбеддингов") from exc
 
         if response.status_code >= 400:
-            log.error("embedding_error", status=response.status_code)
+            log.error("embedding_error", status=response.status_code, model=self._model)
             raise ExternalServiceError(f"Сервис эмбеддингов вернул ошибку {response.status_code}")
 
-        data = response.json().get("data") or []
-        return [item["embedding"] for item in sorted(data, key=lambda x: x.get("index", 0))]
+        vectors = parse_embeddings(response.json())
+        if len(vectors) != len(texts):
+            raise ExternalServiceError(
+                "Сервис эмбеддингов вернул неполный ответ",
+                details={"requested": len(texts), "received": len(vectors)},
+            )
+        return vectors
 
     async def aclose(self) -> None:
         await self._client.aclose()
 
 
-class ChatMessageFactory:
-    """Небольшие помощники для сборки диалога (читаемость вызывающего кода)."""
-
-    @staticmethod
-    def system(content: str) -> ChatMessage:
-        from app.ai.providers.base import Role
-
-        return ChatMessage(role=Role.system, content=content)
-
-    @staticmethod
-    def user(content: str) -> ChatMessage:
-        from app.ai.providers.base import Role
-
-        return ChatMessage(role=Role.user, content=content)
+def parse_embeddings(payload: dict[str, Any]) -> list[list[float]]:
+    """Извлекает векторы из ответа, восстанавливая исходный порядок."""
+    data = payload.get("data") or []
+    ordered = sorted(data, key=lambda item: int(item.get("index", 0)))
+    return [item["embedding"] for item in ordered if "embedding" in item]

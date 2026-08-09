@@ -40,16 +40,16 @@
 
 | Слой | Технология | Обоснование |
 |---|---|---|
-| Frontend | TypeScript, Next.js 15 (App Router), React 19 | SSR/RSC, зрелая экосистема, требование заказчика |
+| Frontend | TypeScript, Next.js 16 (App Router), React 19 | SSR/RSC, зрелая экосистема, требование заказчика |
 | UI | Shadcn UI + Tailwind CSS + Radix | Копируемые компоненты, полный контроль над кодом, нет vendor lock-in |
 | Backend | Python 3.11+, FastAPI | Async, OpenAPI из коробки, требование заказчика |
 | ORM | SQLAlchemy 2.0 (async) + Alembic | Стандарт индустрии, честные миграции |
 | БД | PostgreSQL 16 + pgvector | Реляционные данные и вектора в одной БД — меньше движущихся частей |
 | Кэш / Pub-Sub / очереди | Redis 7 | Rate limiting, SSE fan-out, брокер задач |
 | Фоновые задачи | arq | Нативно async, работает на Redis, на порядок проще Celery |
-| AI-провайдер | OpenRouter (через абстракцию) | Единый API ко всем моделям, смена модели без изменения кода |
+| AI-провайдер | OpenRouter | Единый API к языковым моделям и эмбеддингам всех вендоров |
 | WebSearch | Perplexity `sonar` | Требование; изолирован за интерфейсом `Tool` |
-| Файлы | S3-совместимое хранилище Timeweb (boto3) | Требование; S3 API — стандарт |
+| Файлы | S3 (boto3): MinIO локально, Timeweb в production | Требование; S3 API — стандарт |
 | Инфраструктура | Linux, Docker Compose | Требование |
 | Логи | structlog (JSON) | Структурные логи, корреляция по request_id/run_id |
 | Метрики | Prometheus (`/metrics`) | Стандарт, дешёвая интеграция |
@@ -66,8 +66,9 @@
 ├── CLAUDE.md                  # этот файл — правила разработки
 ├── README.md                  # быстрый старт
 ├── docker-compose.yml         # dev-окружение целиком
+├── docker-compose.override.yml # локальный S3 (MinIO) — только для разработки
 ├── docker-compose.prod.yml    # production overlay
-├── .env.example               # все переменные окружения
+├── .env.example               # переменные окружения, которые нужно задать
 ├── Makefile                   # частые команды
 ├── docs/                      # техническая документация (см. §5)
 ├── backend/
@@ -79,7 +80,7 @@
 │   │   ├── api/v1/routes/     # HTTP-слой: только парсинг/валидация/вызов сервиса
 │   │   ├── services/          # бизнес-логика (юз-кейсы)
 │   │   ├── ai/
-│   │   │   ├── providers/     # LLM-провайдеры (OpenRouter и будущие)
+│   │   │   ├── providers/     # OpenRouter: модели и эмбеддинги
 │   │   │   ├── llm/           # шлюз: retry, circuit breaker, учёт стоимости
 │   │   │   ├── agents/        # рантайм агентов, Alex, каталог агентов
 │   │   │   ├── tools/         # инструменты агентов (WebSearch и др.)
@@ -181,8 +182,9 @@ OpenRouter, цены за 1M токенов, лимиты). Модель сра�
 
 ### Добавить нового AI-провайдера
 
-Реализуй `LLMProvider` из `app/ai/providers/base.py` и зарегистрируй в
-`app/ai/providers/registry.py`. Бизнес-логика не меняется.
+Провайдер один — OpenRouter (языковые модели и эмбеддинги). При необходимости
+замены реализуй `LLMProvider` из `app/ai/providers/base.py` и подставь его в
+`app/ai/providers/factory.py`. Бизнес-логика не меняется.
 
 ### Изменить workflow
 

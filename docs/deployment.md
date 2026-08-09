@@ -26,7 +26,7 @@ Linux · Docker Compose · PostgreSQL 16 + pgvector · Redis 7 · nginx
 ```bash
 git clone <repo> && cd rocketmind_accelerator
 make setup            # создаст .env из .env.example
-# заполните OPENROUTER_API_KEY, EMBEDDING_API_KEY, PERPLEXITY_API_KEY
+# заполните OPENROUTER_API_KEY и PERPLEXITY_API_KEY
 make up               # соберёт и поднимет всё окружение
 ```
 
@@ -62,7 +62,12 @@ make down        # остановить
 
 ## 3. Переменные окружения
 
-Полный список с комментариями — в `.env.example`. Обязательные для работы:
+`.env.example` содержит только параметры, которые нужно задавать; всё
+остальное (таймауты, лимиты, TTL токенов, адреса API) имеет значения по
+умолчанию в `backend/app/core/config.py` и переопределяется добавлением
+переменной в `.env`.
+
+Обязательные для работы:
 
 | Переменная | Назначение |
 |---|---|
@@ -70,8 +75,7 @@ make down        # остановить
 | `SECRET_ENCRYPTION_KEY` | Шифрование секретов интеграций (Fernet) |
 | `DATABASE_URL` | `postgresql+asyncpg://…` |
 | `REDIS_URL` | `redis://redis:6379/0` |
-| `OPENROUTER_API_KEY` | Доступ к моделям |
-| `EMBEDDING_API_KEY` | Эмбеддинги для баз знаний |
+| `OPENROUTER_API_KEY` | Языковые модели и эмбеддинги — единственный ключ AI |
 | `PERPLEXITY_API_KEY` | Инструмент WebSearch |
 | `S3_*` | Хранилище: локальный MinIO в разработке, Timeweb в production |
 | `NEXT_PUBLIC_API_URL` | Адрес API для браузера (вшивается при сборке) |

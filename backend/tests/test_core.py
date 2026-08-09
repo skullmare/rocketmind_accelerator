@@ -225,7 +225,29 @@ def test_default_model_is_inexpensive() -> None:
     """Агенты по умолчанию стартуют на дешёвой модели."""
     settings = Settings()
     assert settings.default_model == "openai/gpt-4.1-mini"
-    assert settings.planner_model == settings.default_model
+    assert settings.utility_model == settings.default_model
+
+
+def test_single_provider_key_covers_all_ai() -> None:
+    """Языковые модели и эмбеддинги идут через один провайдер — OpenRouter.
+
+    Отдельных ключей и адресов для эмбеддингов быть не должно: их наличие
+    означало бы вторую точку конфигурации для того же самого сервиса.
+    """
+    fields = set(Settings.model_fields)
+    assert {"embedding_api_key", "embedding_base_url", "planner_model"} & fields == set()
+    assert Settings().embedding_model.startswith("openai/")
+
+
+def test_embedding_dimensions_match_database_column() -> None:
+    """Размерность эмбеддингов совпадает с типом колонки в базе.
+
+    Расхождение проявилось бы только при индексации документа — ошибкой
+    вставки вектора. Дешевле поймать его здесь.
+    """
+    from app.db.models.knowledge import EMBEDDING_DIM
+
+    assert Settings().embedding_dimensions == EMBEDDING_DIM
 
 
 # --- Учёт фактической стоимости --------------------------------------------

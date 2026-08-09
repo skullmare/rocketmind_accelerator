@@ -187,8 +187,7 @@ async def seed_agent(
     if agent is not None:
         return agent
 
-    model_key = settings.planner_model if is_system else settings.default_model
-    model = models.get(model_key) or next(iter(models.values()), None)
+    model = models.get(settings.default_model) or next(iter(models.values()), None)
 
     agent = Agent(
         key=seed.key,
