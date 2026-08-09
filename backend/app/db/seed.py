@@ -33,19 +33,34 @@ log = get_logger(__name__)
 GLOBAL_KB_SLUG = "rocketmin-methodology"
 
 
-#: Модели по умолчанию. Цены — за 1M токенов, актуальны на момент установки
-#: и правятся администратором в панели без изменения кода.
+#: Модели по умолчанию. Цены — за 1M токенов, ориентир на момент установки:
+#: фактическая стоимость запуска берётся из ответа OpenRouter, а эти значения
+#: используются для оценки и правятся администратором без изменения кода.
+#:
+#: Модель по умолчанию — намеренно дешёвая: агенты стартуют на ней, а
+#: «тяжёлую» модель администратор назначает точечно тем агентам, где это
+#: оправдано (финансовая модель, стратегия), в разделе «Агенты».
 DEFAULT_MODELS: list[dict[str, object]] = [
+    {
+        "provider": "openrouter",
+        "model_key": "openai/gpt-4.1-mini",
+        "display_name": "GPT-4.1 mini",
+        "description": "Модель по умолчанию: недорогая, быстрая, поддерживает инструменты.",
+        "input_price_per_1m": 0.4,
+        "output_price_per_1m": 1.6,
+        "context_window": 128_000,
+        "max_output_tokens": 8_192,
+        "is_default": True,
+    },
     {
         "provider": "openrouter",
         "model_key": "anthropic/claude-sonnet-4.5",
         "display_name": "Claude Sonnet 4.5",
-        "description": "Основная модель: сильная в рассуждениях и работе с инструментами.",
+        "description": "Для сложных задач: сильная в рассуждениях и работе с инструментами.",
         "input_price_per_1m": 3.0,
         "output_price_per_1m": 15.0,
         "context_window": 200_000,
         "max_output_tokens": 16_384,
-        "is_default": True,
     },
     {
         "provider": "openrouter",
@@ -56,16 +71,6 @@ DEFAULT_MODELS: list[dict[str, object]] = [
         "output_price_per_1m": 8.0,
         "context_window": 128_000,
         "max_output_tokens": 16_384,
-    },
-    {
-        "provider": "openrouter",
-        "model_key": "openai/gpt-4.1-mini",
-        "display_name": "GPT-4.1 mini",
-        "description": "Дешёвая модель для служебных задач: заголовки, свёртка истории.",
-        "input_price_per_1m": 0.4,
-        "output_price_per_1m": 1.6,
-        "context_window": 128_000,
-        "max_output_tokens": 8_192,
     },
     {
         "provider": "openrouter",

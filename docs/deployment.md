@@ -13,6 +13,7 @@ Linux · Docker Compose · PostgreSQL 16 + pgvector · Redis 7 · nginx
 | `api` | `./backend` | FastAPI | 8000 |
 | `worker` | `./backend` | arq: ходы Alex, индексация документов | — |
 | `frontend` | `./frontend` | Next.js | 3000 |
+| `minio` | `minio/minio` | Локальное S3 (**только разработка**) | 9000 / 9001 |
 | `nginx` | `nginx:1.27-alpine` | TLS, маршрутизация, SSE (только prod) | 80/443 |
 
 `api` и `worker` собираются из одного образа с разными командами: общий код,
@@ -25,9 +26,12 @@ Linux · Docker Compose · PostgreSQL 16 + pgvector · Redis 7 · nginx
 ```bash
 git clone <repo> && cd rocketmind_accelerator
 make setup            # создаст .env из .env.example
-# заполните OPENROUTER_API_KEY, EMBEDDING_API_KEY, PERPLEXITY_API_KEY, S3_*
+# заполните OPENROUTER_API_KEY, EMBEDDING_API_KEY, PERPLEXITY_API_KEY
 make up               # соберёт и поднимет всё окружение
 ```
+
+Реквизиты S3 заполнять не нужно: `make up` поднимает локальное хранилище
+MinIO и сам создаёт бакет.
 
 При старте `api` сам применяет миграции и выполняет сидирование
 (32 специализированных агента + Alex, инструменты, модели, глобальная база
@@ -35,6 +39,7 @@ make up               # соберёт и поднимет всё окружен
 
 * Приложение: <http://localhost:3000>
 * Схема API: <http://localhost:8000/docs>
+* Хранилище файлов (консоль MinIO): <http://localhost:9001>
 
 Первый вход: введите email, указанный в `BOOTSTRAP_ADMIN_EMAIL`, — этот
 пользователь получит права администратора платформы. Код входа в режиме
@@ -68,8 +73,9 @@ make down        # остановить
 | `OPENROUTER_API_KEY` | Доступ к моделям |
 | `EMBEDDING_API_KEY` | Эмбеддинги для баз знаний |
 | `PERPLEXITY_API_KEY` | Инструмент WebSearch |
-| `S3_*` | Хранилище Timeweb |
+| `S3_*` | Хранилище: локальный MinIO в разработке, Timeweb в production |
 | `NEXT_PUBLIC_API_URL` | Адрес API для браузера (вшивается при сборке) |
+| `CORS_ORIGINS` | `["*"]` или список доменов через запятую |
 
 ### Что обязательно изменить перед production
 
@@ -77,7 +83,7 @@ make down        # остановить
 APP_ENV=production
 DEBUG=false
 COOKIE_SECURE=true                       # куки только по HTTPS
-CORS_ORIGINS=https://app.rocketmin.ai    # без "*", точный список
+CORS_ORIGINS=https://app.rocketmin.ai    # точный список вместо ["*"]
 FRONTEND_URL=https://app.rocketmin.ai
 EMAIL_BACKEND=smtp                       # иначе коды входа не дойдут
 LOG_LEVEL=INFO
@@ -120,6 +126,25 @@ infra/nginx/certs/privkey.pem
 certbot certonly --standalone -d app.rocketmin.ai
 cp /etc/letsencrypt/live/app.rocketmin.ai/{fullchain,privkey}.pem infra/nginx/certs/
 ```
+
+### Файловое хранилище
+
+В разработке файлы лежат в MinIO, который поднимается из
+`docker-compose.override.yml`. Compose читает этот файл автоматически при
+`docker compose up`, но игнорирует при явном перечислении файлов (`make
+prod-up`) — поэтому в production используется Timeweb S3 и никаких лишних
+сервисов не запускается.
+
+Backend и браузер обращаются к хранилищу по разным адресам, и это учтено:
+
+| Переменная | Разработка | Production |
+|---|---|---|
+| `S3_ENDPOINT_URL` | `http://minio:9000` (сеть Docker) | `https://s3.timeweb.cloud` |
+| `S3_PUBLIC_ENDPOINT_URL` | `http://localhost:9000` (браузер) | пусто |
+
+Подпись presigned-ссылки включает хост, поэтому ссылка подписывается тем
+адресом, по которому пользователь реально пойдёт. Без этого разделения
+скачивание файлов из браузера не работало бы локально.
 
 ### Настройка nginx для SSE
 
@@ -234,7 +259,10 @@ docker compose exec api alembic downgrade -1
 | Документы не индексируются | Воркер не работает или неподдерживаемый формат | Статус документа в админ-панели, `logs worker` |
 | Ошибка pgvector при миграции | Расширение недоступно | Использовать образ `pgvector/pgvector:pg16` |
 | 401 сразу после входа | `COOKIE_SECURE=true` без HTTPS | Выключить в разработке |
-| CORS-ошибки в браузере | Неверный `CORS_ORIGINS` | Указать точный origin фронтенда |
+| CORS-ошибки в браузере | Неверный `CORS_ORIGINS` | Указать точный origin фронтенда или `["*"]` |
+| Расходы не сходятся с OpenRouter | Старые запуски считались по прайс-листу | Новые ходы берут фактическую стоимость из ответа провайдера |
+| Файл не скачивается локально | Не задан `S3_PUBLIC_ENDPOINT_URL` | Должен быть `http://localhost:9000` |
+| `NoSuchBucket` при загрузке | Бакет не создан | `docker compose up minio-init` |
 
 ---
 

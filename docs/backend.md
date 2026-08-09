@@ -74,7 +74,7 @@ routes → services → {models, ai, storage, knowledge, billing}
 | `run_events` | Журнал событий (SSE) | `seq`, `event_type`, `payload` |
 | `agents` | Агенты | `key`, `system_prompt`, `model_id`, `is_system` |
 | `tools` | Инструменты | `key`, `implementation`, `config` |
-| `ai_models` | Модели и цены | `model_key`, `input_price_per_1m` |
+| `ai_models` | Модели и цены | `model_key`, `input_price_per_1m`, `is_default` |
 | `agent_tools`, `agent_knowledge_bases` | Связи агента | |
 | `knowledge_bases` | Базы знаний | `company_id` (NULL = глобальная) |
 | `documents`, `document_chunks` | Документы и вектора | `embedding vector(1536)` |
@@ -228,9 +228,11 @@ class MyTool(BaseTool):
 
 ### Нового AI-провайдера
 
-Реализовать протокол `LLMProvider` (`complete`, `stream`, `aclose`) и
-зарегистрировать фабрику в `app/ai/providers/registry.py`. **Важно:** в
-адаптере отбросить поля с внутренними рассуждениями модели.
+Провайдер один — OpenRouter, и этого достаточно: через него доступны модели
+всех вендоров. Если провайдера всё же нужно заменить, реализуйте протокол
+`LLMProvider` (`complete`, `stream`, `aclose`) и подставьте новую реализацию
+в `app/ai/providers/factory.py`. **Важно:** в адаптере отбросить поля с
+внутренними рассуждениями модели и вернуть фактическую стоимость в `Usage`.
 
 ### Новый эндпоинт
 

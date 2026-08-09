@@ -238,3 +238,77 @@ export interface ToolActivity {
   summary?: string;
   sources?: { title: string; url: string }[];
 }
+
+/** Агент в админ-панели: полная конфигурация вместе со связями. */
+export interface AdminAgent {
+  id: string;
+  key: string;
+  name: string;
+  description: string;
+  category: string;
+  system_prompt: string;
+  capabilities: string[];
+  model_id: string | null;
+  temperature: number;
+  max_output_tokens: number;
+  max_tool_iterations: number;
+  timeout_seconds: number;
+  is_system: boolean;
+  is_active: boolean;
+  sort_order: number;
+  tool_ids: string[];
+  knowledge_base_ids: string[];
+}
+
+/** Модель в админ-панели. */
+export interface AdminModel {
+  id: string;
+  provider: string;
+  model_key: string;
+  display_name: string;
+  description: string | null;
+  input_price_per_1m: number;
+  output_price_per_1m: number;
+  context_window: number;
+  max_output_tokens: number;
+  supports_tools: boolean;
+  is_active: boolean;
+  is_default: boolean;
+}
+
+/** Инструмент в админ-панели. */
+export interface AdminTool {
+  id: string;
+  key: string;
+  name: string;
+  description: string;
+  implementation: string;
+  is_active: boolean;
+  timeout_seconds: number;
+  max_calls_per_run: number;
+  cost_per_call_usd: number;
+}
+
+/** База знаний в админ-панели. */
+export interface AdminKnowledgeBase {
+  id: string;
+  company_id: string | null;
+  slug: string;
+  name: string;
+  description: string | null;
+  is_active: boolean;
+  document_count: number;
+}
+
+/** Запись журнала аудита. */
+export interface AuditEntry {
+  id: string;
+  action: string;
+  actor_user_id: string | null;
+  company_id: string | null;
+  target_type: string | null;
+  target_id: string | null;
+  ip_address: string | null;
+  payload: Record<string, unknown>;
+  created_at: string;
+}

@@ -11,7 +11,12 @@
  */
 
 import type {
+  AdminAgent,
+  AdminKnowledgeBase,
+  AdminModel,
+  AdminTool,
   AgentProfile,
+  AuditEntry,
   Company,
   CompanyRole,
   CompanyWithRole,
@@ -255,51 +260,40 @@ export const api = {
   },
 
   admin: {
-    agents: () => request<Record<string, unknown>[]>("/admin/agents"),
+    agents: () => request<AdminAgent[]>("/admin/agents"),
     createAgent: (payload: Record<string, unknown>) =>
-      request<Record<string, unknown>>("/admin/agents", { method: "POST", body: payload }),
+      request<AdminAgent>("/admin/agents", { method: "POST", body: payload }),
     updateAgent: (agentId: string, payload: Record<string, unknown>) =>
-      request<Record<string, unknown>>(`/admin/agents/${agentId}`, {
-        method: "PATCH",
-        body: payload,
-      }),
+      request<AdminAgent>(`/admin/agents/${agentId}`, { method: "PATCH", body: payload }),
     deleteAgent: (agentId: string) =>
       request<{ ok: boolean }>(`/admin/agents/${agentId}`, { method: "DELETE" }),
     setAgentTools: (agentId: string, toolIds: string[]) =>
-      request<Record<string, unknown>>(`/admin/agents/${agentId}/tools`, {
+      request<AdminAgent>(`/admin/agents/${agentId}/tools`, {
         method: "PUT",
         body: { tool_ids: toolIds },
       }),
     setAgentKnowledge: (agentId: string, baseIds: string[]) =>
-      request<Record<string, unknown>>(`/admin/agents/${agentId}/knowledge`, {
+      request<AdminAgent>(`/admin/agents/${agentId}/knowledge`, {
         method: "PUT",
         body: { knowledge_base_ids: baseIds },
       }),
-    tools: () => request<Record<string, unknown>[]>("/admin/tools"),
+    tools: () => request<AdminTool[]>("/admin/tools"),
     toolImplementations: () => request<string[]>("/admin/tools/implementations"),
     createTool: (payload: Record<string, unknown>) =>
-      request<Record<string, unknown>>("/admin/tools", { method: "POST", body: payload }),
+      request<AdminTool>("/admin/tools", { method: "POST", body: payload }),
     updateTool: (toolId: string, payload: Record<string, unknown>) =>
-      request<Record<string, unknown>>(`/admin/tools/${toolId}`, {
-        method: "PATCH",
-        body: payload,
-      }),
+      request<AdminTool>(`/admin/tools/${toolId}`, { method: "PATCH", body: payload }),
     deleteTool: (toolId: string) =>
       request<{ ok: boolean }>(`/admin/tools/${toolId}`, { method: "DELETE" }),
-    models: () => request<Record<string, unknown>[]>("/admin/models"),
+    models: () => request<AdminModel[]>("/admin/models"),
     createModel: (payload: Record<string, unknown>) =>
-      request<Record<string, unknown>>("/admin/models", { method: "POST", body: payload }),
+      request<AdminModel>("/admin/models", { method: "POST", body: payload }),
+    /** Частичное обновление: можно прислать только изменённые поля. */
     updateModel: (modelId: string, payload: Record<string, unknown>) =>
-      request<Record<string, unknown>>(`/admin/models/${modelId}`, {
-        method: "PATCH",
-        body: payload,
-      }),
-    knowledgeBases: () => request<Record<string, unknown>[]>("/admin/knowledge-bases"),
-    createKnowledgeBase: (payload: Record<string, unknown>) =>
-      request<Record<string, unknown>>("/admin/knowledge-bases", {
-        method: "POST",
-        body: payload,
-      }),
+      request<AdminModel>(`/admin/models/${modelId}`, { method: "PATCH", body: payload }),
+    knowledgeBases: () => request<AdminKnowledgeBase[]>("/admin/knowledge-bases"),
+    createKnowledgeBase: (payload: { name: string; slug?: string; description?: string }) =>
+      request<AdminKnowledgeBase>("/admin/knowledge-bases", { method: "POST", body: payload }),
     documents: (baseId: string) =>
       request<Record<string, unknown>[]>(`/admin/knowledge-bases/${baseId}/documents`),
     uploadDocument: (baseId: string, file: File, title?: string) => {
@@ -321,6 +315,14 @@ export const api = {
         active_agents: number;
         active_tools: number;
       }>("/admin/stats"),
-    audit: () => request<Record<string, unknown>[]>("/admin/audit"),
+    audit: (params: { limit?: number; offset?: number; action?: string } = {}) => {
+      const query = new URLSearchParams();
+      query.set("limit", String(params.limit ?? 50));
+      query.set("offset", String(params.offset ?? 0));
+      if (params.action) query.set("action", params.action);
+      return request<{ items: AuditEntry[]; total: number; has_more: boolean }>(
+        `/admin/audit?${query}`,
+      );
+    },
   },
 };

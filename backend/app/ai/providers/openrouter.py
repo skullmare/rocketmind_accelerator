@@ -118,6 +118,9 @@ class OpenRouterProvider:
             "messages": [message.to_wire() for message in request.messages],
             "temperature": request.temperature,
             "max_tokens": request.max_output_tokens,
+            # Просим OpenRouter вернуть фактическую стоимость вызова: иначе
+            # наш расчёт по прайс-листу расходится с биллингом провайдера.
+            "usage": {"include": True},
         }
         if request.tools:
             payload["tools"] = [tool.to_wire() for tool in request.tools]
@@ -140,14 +143,10 @@ class OpenRouterProvider:
         # присваиваются ни одному полю доменного объекта.
         content = message.get("content") or ""
 
-        usage_data = data.get("usage") or {}
         return CompletionResult(
             content=content,
             tool_calls=self._parse_tool_calls(message.get("tool_calls") or []),
-            usage=Usage(
-                input_tokens=int(usage_data.get("prompt_tokens", 0)),
-                output_tokens=int(usage_data.get("completion_tokens", 0)),
-            ),
+            usage=parse_usage(data.get("usage")),
             model=data.get("model") or requested_model,
             finish_reason=choice.get("finish_reason") or "stop",
         )
@@ -180,6 +179,26 @@ class OpenRouterProvider:
         await self._client.aclose()
 
 
+def parse_usage(raw: dict[str, Any] | None) -> Usage:
+    """Разбирает блок usage ответа, включая фактическую стоимость.
+
+    OpenRouter отдаёт `cost` в долларах, когда запрошен учёт потребления,
+    и `prompt_tokens_details.cached_tokens` — для кэшированной части промпта.
+    """
+    if not raw:
+        return Usage()
+
+    cost = raw.get("cost")
+    details = raw.get("prompt_tokens_details") or {}
+
+    return Usage(
+        input_tokens=int(raw.get("prompt_tokens", 0)),
+        output_tokens=int(raw.get("completion_tokens", 0)),
+        cached_input_tokens=int(details.get("cached_tokens", 0) or 0),
+        cost_usd=float(cost) if isinstance(cost, (int, float)) else None,
+    )
+
+
 class _StreamAccumulator:
     """Сборка потокового ответа OpenAI-совместимого API.
 
@@ -210,10 +229,7 @@ class _StreamAccumulator:
             return ""
 
         if usage := event.get("usage"):
-            self._usage = Usage(
-                input_tokens=int(usage.get("prompt_tokens", 0)),
-                output_tokens=int(usage.get("completion_tokens", 0)),
-            )
+            self._usage = parse_usage(usage)
 
         choices = event.get("choices") or []
         if not choices:

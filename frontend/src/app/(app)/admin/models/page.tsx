@@ -1,6 +1,12 @@
 "use client";
 
-/** Управление AI-моделями и их ценами. */
+/**
+ * Управление AI-моделями и их ценами.
+ *
+ * «Модель по умолчанию» — та, на которой работают агенты без явно назначенной
+ * модели, и служебные задачи (заголовки чатов, свёртка истории). Она всегда
+ * одна: назначение новой снимает флаг с предыдущей.
+ */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
@@ -9,7 +15,13 @@ import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
@@ -39,9 +51,11 @@ export default function AdminModelsPage() {
 
   const makeDefault = useMutation({
     mutationFn: (modelId: string) => api.admin.updateModel(modelId, { is_default: true }),
-    onSuccess: () => {
-      toast.success("Модель по умолчанию изменена");
+    onSuccess: (model) => {
+      toast.success(`«${model.display_name}» стала моделью по умолчанию`);
+      // Агенты показывают модель по умолчанию — их список тоже устарел.
       void queryClient.invalidateQueries({ queryKey: ["admin-models"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin-agents"] });
     },
     onError: (error: Error) => toast.error(error.message),
   });
@@ -58,27 +72,34 @@ export default function AdminModelsPage() {
           ) : (
             <ul className="divide-y divide-ink-100 dark:divide-ink-800">
               {(models.data ?? []).map((model) => (
-                <li key={String(model.id)} className="flex items-center justify-between py-3">
+                <li key={model.id} className="flex items-center justify-between gap-3 py-3">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <span className="font-medium">{String(model.display_name)}</span>
+                      <span className="font-medium">{model.display_name}</span>
                       {model.is_default ? <Badge variant="brand">по умолчанию</Badge> : null}
+                      {!model.is_active ? <Badge variant="neutral">выключена</Badge> : null}
                     </div>
-                    <p className="font-mono text-xs text-ink-400">{String(model.model_key)}</p>
+                    <p className="font-mono text-xs text-ink-400">{model.model_key}</p>
                     <p className="mt-0.5 text-xs text-ink-500">
-                      ${String(model.input_price_per_1m)} / ${String(model.output_price_per_1m)} за 1M
-                      токенов
+                      ${model.input_price_per_1m} / ${model.output_price_per_1m} за 1M токенов
                     </p>
                   </div>
-                  {!model.is_default ? (
+                  {model.is_default ? (
+                    <span className="shrink-0 text-xs text-ink-400">
+                      используется по умолчанию
+                    </span>
+                  ) : (
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => makeDefault.mutate(String(model.id))}
+                      className="shrink-0"
+                      disabled={makeDefault.isPending}
+                      onClick={() => makeDefault.mutate(model.id)}
+                      title="Агенты без своей модели и служебные задачи перейдут на неё"
                     >
-                      Сделать основной
+                      Назначить по умолчанию
                     </Button>
-                  ) : null}
+                  )}
                 </li>
               ))}
             </ul>
@@ -89,6 +110,10 @@ export default function AdminModelsPage() {
       <Card>
         <CardHeader>
           <CardTitle>Добавить модель</CardTitle>
+          <CardDescription>
+            Идентификатор берётся из каталога OpenRouter. Цены нужны для оценки
+            стоимости: фактические расходы система берёт из ответа провайдера.
+          </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
           <div>

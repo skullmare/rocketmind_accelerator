@@ -95,20 +95,37 @@ def register_exception_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(RequestValidationError)
-    async def _validation(_: Request, exc: RequestValidationError) -> JSONResponse:
+    async def _validation(request: Request, exc: RequestValidationError) -> JSONResponse:
+        """Ошибки валидации с понятным перечнем проблемных полей."""
+        fields = [
+            {
+                "field": ".".join(str(part) for part in error["loc"][1:]) or "тело запроса",
+                "problem": error.get("msg", "некорректное значение"),
+            }
+            for error in exc.errors()
+        ]
+        summary = "; ".join(f"{item['field']}: {item['problem']}" for item in fields[:5])
+
+        log.warning("Данные запроса не прошли валидацию", path=request.url.path, problems=summary)
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             content=_error_body(
                 "validation_error",
-                "Переданные данные не прошли валидацию",
-                {"fields": exc.errors()},
+                f"Проверьте заполнение полей — {summary}" if summary else "Данные некорректны",
+                {"fields": fields},
             ),
         )
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
         # Наружу не отдаём детали: они могут содержать внутреннюю информацию.
-        log.exception("unhandled_error", path=request.url.path, error=str(exc))
+        # В лог пишем одну строку с типом, сообщением и местом ошибки —
+        # разбор traceback включается через DEBUG=true.
+        log.exception(
+            "Необработанная ошибка при обработке запроса",
+            path=request.url.path,
+            method=request.method,
+        )
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content=_error_body("internal_error", "Внутренняя ошибка сервера", {}),

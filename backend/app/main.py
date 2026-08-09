@@ -117,17 +117,27 @@ def _register_middleware(app: FastAPI, settings: Settings) -> None:
         return response
 
     app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+    # Токены приходят в куках, поэтому CORS работает с credentials. По
+    # спецификации браузер отвергает пару `Allow-Origin: *` + credentials,
+    # поэтому режим "разрешено всё" реализуется через regex: middleware
+    # возвращает конкретный Origin запроса, и куки продолжают работать.
+    cors_options: dict[str, object] = (
+        {"allow_origin_regex": ".*"}
+        if settings.allow_any_origin
+        else {"allow_origins": settings.cors_origins}
+    )
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=settings.cors_origins,
-        # Куки с токенами передаются кросс-доменно, поэтому нужны credentials
-        # и строгий белый список источников (никаких "*").
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "Authorization", "Last-Event-ID", REQUEST_ID_HEADER],
         expose_headers=[REQUEST_ID_HEADER],
         max_age=600,
+        **cors_options,
     )
+    if settings.allow_any_origin and settings.is_production:
+        log.warning("cors_wildcard_in_production", hint="Укажите точный список доменов")
     if settings.is_production:
         app.add_middleware(TrustedHostMiddleware, allowed_hosts=["*"])
 

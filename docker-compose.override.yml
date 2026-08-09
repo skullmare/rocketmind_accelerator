@@ -1,0 +1,80 @@
+# ---------------------------------------------------------------------------
+# Дополнение окружения разработки: локальное S3-хранилище.
+#
+# Docker Compose подхватывает этот файл автоматически при `docker compose up`
+# (то есть при `make up`), но НЕ читает его, когда файлы перечислены явно —
+# как в `make prod-up`. Поэтому MinIO есть только в разработке, а в
+# production используется Timeweb S3 из основного конфига.
+#
+# Зачем локальный S3: загрузка файлов, вложения в чате и готовые PDF —
+# сквозная функциональность продукта. Без хранилища её нельзя ни
+# разрабатывать, ни проверять, а заводить облачный бакет ради локального
+# запуска — лишний шаг для каждого разработчика.
+# ---------------------------------------------------------------------------
+
+services:
+  minio:
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID:-raccel}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:-raccel-secret}
+    volumes:
+      - minio-data:/data
+    ports:
+      # 9000 — S3 API (по нему браузер скачивает файлы по временным ссылкам)
+      - "9000:9000"
+      # 9001 — веб-консоль MinIO для просмотра содержимого бакета
+      - "9001:9001"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # Одноразовая задача: создаёт бакет и закрывает публичный доступ,
+  # чтобы локальное поведение совпадало с production.
+  minio-init:
+    image: minio/mc:RELEASE.2025-04-16T18-13-26Z
+    depends_on:
+      minio: {condition: service_healthy}
+    environment:
+      S3_BUCKET: ${S3_BUCKET:-raccel-files}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-raccel}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-raccel-secret}
+    entrypoint: >
+      sh -c "
+      mc alias set local http://minio:9000 $$S3_ACCESS_KEY_ID $$S3_SECRET_ACCESS_KEY &&
+      mc mb --ignore-existing local/$$S3_BUCKET &&
+      mc anonymous set none local/$$S3_BUCKET &&
+      echo 'Бакет '$$S3_BUCKET' готов'
+      "
+    restart: "no"
+
+  api:
+    environment:
+      # Backend ходит в хранилище по имени сервиса внутри сети Docker,
+      # а временные ссылки подписываются адресом, доступным из браузера.
+      S3_ENDPOINT_URL: http://minio:9000
+      S3_PUBLIC_ENDPOINT_URL: http://localhost:9000
+      S3_REGION: us-east-1
+      S3_BUCKET: ${S3_BUCKET:-raccel-files}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-raccel}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-raccel-secret}
+    depends_on:
+      minio-init: {condition: service_completed_successfully}
+
+  worker:
+    environment:
+      S3_ENDPOINT_URL: http://minio:9000
+      S3_PUBLIC_ENDPOINT_URL: http://localhost:9000
+      S3_REGION: us-east-1
+      S3_BUCKET: ${S3_BUCKET:-raccel-files}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-raccel}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-raccel-secret}
+    depends_on:
+      minio-init: {condition: service_completed_successfully}
+
+volumes:
+  minio-data:

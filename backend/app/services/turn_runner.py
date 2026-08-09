@@ -36,7 +36,7 @@ from app.ai.orchestration.engine import (
     TurnCancelled,
     TurnResult,
 )
-from app.ai.providers.registry import create_embedding_provider, create_llm_provider
+from app.ai.providers.factory import create_embedding_provider, create_llm_provider
 from app.ai.tools.registry import ToolFactory
 from app.billing.quota import QuotaService
 from app.core.config import Settings

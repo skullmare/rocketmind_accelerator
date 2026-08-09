@@ -192,3 +192,104 @@ def test_invalid_chunk_parameters() -> None:
 def test_filename_sanitization(raw: str, expected_absent: str) -> None:
     """Имя файла не должно позволять выход за пределы каталога."""
     assert expected_absent not in sanitize_filename(raw)
+
+
+# --- Конфигурация CORS ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("http://localhost:3000", ["http://localhost:3000"]),
+        ("https://a.com, https://b.com", ["https://a.com", "https://b.com"]),
+        ('["*"]', ["*"]),
+        ("'[\"*\"]'", ["*"]),
+        ('["https://a.com","https://b.com"]', ["https://a.com", "https://b.com"]),
+    ],
+)
+def test_cors_origins_accept_both_formats(raw: str, expected: list[str]) -> None:
+    """CORS_ORIGINS принимает и список через запятую, и JSON-массив.
+
+    Регрессия: раньше значение без JSON-скобок роняло старт приложения
+    с SettingsError ещё до валидатора.
+    """
+    assert Settings(cors_origins=raw).cors_origins == expected
+
+
+def test_wildcard_origin_is_detected() -> None:
+    assert Settings(cors_origins='["*"]').allow_any_origin is True
+    assert Settings(cors_origins="https://a.com").allow_any_origin is False
+
+
+def test_default_model_is_inexpensive() -> None:
+    """Агенты по умолчанию стартуют на дешёвой модели."""
+    settings = Settings()
+    assert settings.default_model == "openai/gpt-4.1-mini"
+    assert settings.planner_model == settings.default_model
+
+
+# --- Учёт фактической стоимости --------------------------------------------
+
+
+def test_provider_reported_cost_wins() -> None:
+    """Фактическая стоимость от провайдера важнее расчёта по прайс-листу.
+
+    Иначе итог в системе расходится со счётом OpenRouter: прайс-лист не знает
+    про кэширование промпта и актуальные цены.
+    """
+    accumulator = CostAccumulator()
+    pricing = ModelPricing(input_per_1m=100.0, output_per_1m=100.0)
+
+    spent = accumulator.add(
+        Usage(input_tokens=1_000_000, output_tokens=1_000_000, cost_usd=0.0123), pricing
+    )
+
+    assert spent == pytest.approx(0.0123)
+    assert accumulator.cost_usd == pytest.approx(0.0123)
+
+
+def test_pricelist_used_when_provider_is_silent() -> None:
+    accumulator = CostAccumulator()
+    pricing = ModelPricing(input_per_1m=1.0, output_per_1m=3.0)
+
+    spent = accumulator.add(Usage(input_tokens=1_000_000, output_tokens=1_000_000), pricing)
+
+    assert spent == pytest.approx(4.0)
+
+
+def test_usage_parsing_reads_actual_cost() -> None:
+    """Адаптер OpenRouter забирает фактическую стоимость из ответа."""
+    from app.ai.providers.openrouter import parse_usage
+
+    usage = parse_usage(
+        {
+            "prompt_tokens": 1200,
+            "completion_tokens": 300,
+            "cost": 0.00042,
+            "prompt_tokens_details": {"cached_tokens": 800},
+        }
+    )
+
+    assert usage.input_tokens == 1200
+    assert usage.output_tokens == 300
+    assert usage.cached_input_tokens == 800
+    assert usage.cost_usd == pytest.approx(0.00042)
+
+
+def test_usage_parsing_without_cost() -> None:
+    from app.ai.providers.openrouter import parse_usage
+
+    assert parse_usage({"prompt_tokens": 10, "completion_tokens": 5}).cost_usd is None
+    assert parse_usage(None).total == 0
+
+
+# --- Идентификаторы ---------------------------------------------------------
+
+
+def test_slugify_transliterates_cyrillic() -> None:
+    """Название базы знаний на русском превращается в валидный идентификатор."""
+    from app.core.text import slugify
+
+    assert slugify("Методологии продаж B2B") == "metodologii-prodazh-b2b"
+    assert slugify("ООО «Ромашка»") == "ooo-romashka"
+    assert slugify("!!!") == ""

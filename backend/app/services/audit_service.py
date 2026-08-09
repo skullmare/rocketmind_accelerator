@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import AuditLog
@@ -107,9 +107,24 @@ class AuditService:
         )
         return list(rows.scalars())
 
-    async def list_platform(self, *, limit: int = 200, offset: int = 0) -> list[AuditLog]:
-        """Журнал платформы целиком — только для администраторов."""
+    async def list_platform(
+        self, *, limit: int = 50, offset: int = 0, action: str | None = None
+    ) -> tuple[list[AuditLog], int]:
+        """Страница журнала платформы и общее количество записей.
+
+        Общее количество нужно интерфейсу, чтобы показать пагинацию: без него
+        нельзя отличить «записи кончились» от «страница просто короткая».
+        """
+        conditions = []
+        if action:
+            conditions.append(AuditLog.action.startswith(action))
+
+        total = await self._session.scalar(select(func.count(AuditLog.id)).where(*conditions))
         rows = await self._session.execute(
-            select(AuditLog).order_by(desc(AuditLog.created_at)).limit(limit).offset(offset)
+            select(AuditLog)
+            .where(*conditions)
+            .order_by(desc(AuditLog.created_at))
+            .limit(min(limit, 200))
+            .offset(offset)
         )
-        return list(rows.scalars())
+        return list(rows.scalars()), int(total or 0)

@@ -53,9 +53,24 @@ class S3Storage:
     def __init__(self, settings: Settings) -> None:
         self._bucket = settings.s3_bucket
         self._presigned_ttl = settings.s3_presigned_ttl_seconds
-        self._client = boto3.client(
+        self._client = self._build_client(settings, settings.s3_endpoint_url)
+
+        # Отдельный клиент для временных ссылок нужен, когда backend и браузер
+        # видят хранилище по разным адресам (локальный MinIO): подпись SigV4
+        # включает хост, поэтому ссылка должна подписываться тем адресом,
+        # по которому пользователь реально пойдёт.
+        browser_endpoint = settings.s3_browser_endpoint
+        self._presign_client = (
+            self._client
+            if browser_endpoint == settings.s3_endpoint_url
+            else self._build_client(settings, browser_endpoint)
+        )
+
+    @staticmethod
+    def _build_client(settings: Settings, endpoint_url: str) -> Any:
+        return boto3.client(
             "s3",
-            endpoint_url=settings.s3_endpoint_url,
+            endpoint_url=endpoint_url,
             region_name=settings.s3_region,
             aws_access_key_id=settings.s3_access_key_id,
             aws_secret_access_key=settings.s3_secret_access_key,
@@ -129,7 +144,7 @@ class S3Storage:
         if filename:
             params["ResponseContentDisposition"] = f'attachment; filename="{filename}"'
         return await self._run(
-            self._client.generate_presigned_url,
+            self._presign_client.generate_presigned_url,
             ClientMethod="get_object",
             Params=params,
             ExpiresIn=ttl_seconds or self._presigned_ttl,

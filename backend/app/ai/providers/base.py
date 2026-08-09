@@ -81,10 +81,18 @@ class ToolSpec:
 
 @dataclass(slots=True)
 class Usage:
-    """Потребление токенов за один вызов."""
+    """Потребление за один вызов.
+
+    `cost_usd` — фактическая стоимость, сообщённая провайдером. Она точнее
+    расчёта по прайс-листу: учитывает кэширование промпта, скидки и реальную
+    модель, на которую OpenRouter направил запрос. Если провайдер стоимость
+    не вернул, поле остаётся `None`, и она считается по ценам из `ai_models`.
+    """
 
     input_tokens: int = 0
     output_tokens: int = 0
+    cached_input_tokens: int = 0
+    cost_usd: float | None = None
 
     @property
     def total(self) -> int:

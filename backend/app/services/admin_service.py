@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,6 +22,7 @@ from sqlalchemy.orm import selectinload
 from app.ai.tools.registry import TOOL_IMPLEMENTATIONS
 from app.core.errors import Conflict, NotFound, ValidationError
 from app.core.logging import get_logger
+from app.core.text import slugify
 from app.db.models import (
     Agent,
     AgentKnowledgeBase,
@@ -53,7 +54,13 @@ class AgentAdminService:
         return list(rows.scalars())
 
     async def get(self, agent_id: UUID) -> Agent:
-        agent = await self._session.get(Agent, agent_id)
+        """Агент вместе с подключёнными инструментами и базами знаний."""
+        result = await self._session.execute(
+            select(Agent)
+            .where(Agent.id == agent_id)
+            .options(selectinload(Agent.tool_links), selectinload(Agent.knowledge_links))
+        )
+        agent = result.scalar_one_or_none()
         if agent is None:
             raise NotFound("Агент не найден")
         return agent
@@ -109,6 +116,10 @@ class AgentAdminService:
         for tool_id in dict.fromkeys(tool_ids):
             self._session.add(AgentTool(agent_id=agent.id, tool_id=tool_id))
         await self._session.flush()
+
+        # Связи в загруженном объекте устарели после массовой замены —
+        # перечитываем, чтобы ответ отражал фактическое состояние.
+        await self._session.refresh(agent, ["tool_links"])
         return agent
 
     async def set_knowledge_bases(self, agent_id: UUID, base_ids: list[UUID]) -> Agent:
@@ -126,6 +137,7 @@ class AgentAdminService:
         for base_id in dict.fromkeys(base_ids):
             self._session.add(AgentKnowledgeBase(agent_id=agent.id, knowledge_base_id=base_id))
         await self._session.flush()
+        await self._session.refresh(agent, ["knowledge_links"])
         return agent
 
     async def _assert_model_exists(self, model_id: UUID | None) -> None:
@@ -226,12 +238,14 @@ class ModelAdminService:
         return model
 
     async def update(self, model_id: UUID, payload: dict[str, Any]) -> AIModel:
+        """Обновляет модель. `is_default` снимается у всех остальных."""
         model = await self.get(model_id)
         for field, value in payload.items():
             setattr(model, field, value)
-        await self._session.flush()
-        if model.is_default:
+
+        if payload.get("is_default"):
             await self._make_single_default(model.id)
+        await self._session.flush()
         return model
 
     async def delete(self, model_id: UUID) -> None:
@@ -243,11 +257,15 @@ class ModelAdminService:
         await self._session.flush()
 
     async def _make_single_default(self, model_id: UUID) -> None:
-        """Гарантирует, что модель по умолчанию ровно одна."""
+        """Гарантирует, что модель по умолчанию ровно одна.
+
+        Модель по умолчанию используется агентами, которым модель не назначена
+        явно, и служебными задачами (заголовки чатов, свёртка истории).
+        """
         await self._session.execute(
             update(AIModel).where(AIModel.id != model_id).values(is_default=False)
         )
-        await self._session.flush()
+        log.info("default_model_changed", model_id=str(model_id))
 
 
 class KnowledgeAdminService:
@@ -272,10 +290,48 @@ class KnowledgeAdminService:
         return base
 
     async def create_base(self, payload: dict[str, Any]) -> KnowledgeBase:
+        """Создаёт базу знаний.
+
+        `slug` необязателен: если его не задали, он формируется из названия.
+        Требовать от администратора вручную придумывать латинский
+        идентификатор — лишний повод получить ошибку валидации.
+        """
+        company_id = payload.get("company_id")
+        payload["slug"] = await self._unique_slug(
+            str(payload.get("slug") or "") or str(payload["name"]), company_id
+        )
+
+        existing = await self._session.execute(
+            select(KnowledgeBase).where(
+                KnowledgeBase.slug == payload["slug"],
+                KnowledgeBase.company_id == company_id,
+            )
+        )
+        if existing.scalar_one_or_none() is not None:
+            raise Conflict(f"База знаний «{payload['slug']}» уже существует")
+
         base = KnowledgeBase(**payload)
         self._session.add(base)
         await self._session.flush()
+        log.info("knowledge_base_created", slug=base.slug)
         return base
+
+    async def _unique_slug(self, source: str, company_id: UUID | None) -> str:
+        """Формирует свободный идентификатор базы знаний."""
+        base = slugify(source) or "knowledge-base"
+
+        taken = await self._session.execute(
+            select(KnowledgeBase.slug).where(KnowledgeBase.company_id == company_id)
+        )
+        existing = set(taken.scalars())
+        if base not in existing:
+            return base
+
+        for suffix in range(2, 100):
+            candidate = f"{base}-{suffix}"
+            if candidate not in existing:
+                return candidate
+        return f"{base}-{uuid4().hex[:6]}"
 
     async def delete_base(self, base_id: UUID) -> None:
         """Удаляет базу знаний вместе с документами и векторами (каскад в БД)."""

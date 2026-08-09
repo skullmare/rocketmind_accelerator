@@ -35,8 +35,13 @@ class CostAccumulator:
     output_tokens: int = 0
 
     def add(self, usage: Usage, pricing: ModelPricing) -> float:
-        """Учитывает вызов и возвращает его стоимость."""
-        delta = pricing.cost_for(usage)
+        """Учитывает вызов и возвращает его стоимость.
+
+        Если провайдер сообщил фактическую стоимость, берётся она: расчёт по
+        прайс-листу не знает про кэширование промпта и актуальные цены, из-за
+        чего итог расходится со счётом провайдера.
+        """
+        delta = usage.cost_usd if usage.cost_usd is not None else pricing.cost_for(usage)
         self.cost_usd += delta
         self.input_tokens += usage.input_tokens
         self.output_tokens += usage.output_tokens

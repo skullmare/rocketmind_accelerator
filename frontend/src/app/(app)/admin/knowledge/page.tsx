@@ -48,9 +48,14 @@ export default function AdminKnowledgePage() {
   });
 
   const createBase = useMutation({
-    mutationFn: () => api.admin.createKnowledgeBase({ ...form, is_active: true }),
-    onSuccess: () => {
-      toast.success("База знаний создана");
+    // Идентификатор необязателен: сервер построит его из названия.
+    mutationFn: () =>
+      api.admin.createKnowledgeBase({
+        name: form.name.trim(),
+        ...(form.slug.trim() ? { slug: form.slug.trim() } : {}),
+      }),
+    onSuccess: (base) => {
+      toast.success(`База знаний «${base.name}» создана`);
       setForm({ name: "", slug: "" });
       void queryClient.invalidateQueries({ queryKey: ["knowledge-bases"] });
     },
@@ -79,20 +84,19 @@ export default function AdminKnowledgePage() {
             ) : (
               (bases.data ?? []).map((base) => (
                 <button
-                  key={String(base.id)}
+                  key={base.id}
                   type="button"
-                  onClick={() => setSelectedBase(String(base.id))}
+                  onClick={() => setSelectedBase(base.id)}
                   className={cn(
                     "w-full rounded-lg border px-3 py-2 text-left text-sm",
-                    String(base.id) === selectedBase
+                    base.id === selectedBase
                       ? "border-brand bg-brand-50 dark:bg-brand-900/20"
                       : "border-ink-200 hover:bg-ink-50 dark:border-ink-800 dark:hover:bg-ink-900",
                   )}
                 >
-                  <span className="block font-medium">{String(base.name)}</span>
+                  <span className="block font-medium">{base.name}</span>
                   <span className="text-xs text-ink-400">
-                    {base.company_id ? "компания" : "глобальная"} ·{" "}
-                    {String(base.document_count)} документов
+                    {base.company_id ? "компания" : "глобальная"} · {base.document_count} документов
                   </span>
                 </button>
               ))
@@ -114,19 +118,26 @@ export default function AdminKnowledgePage() {
               />
             </div>
             <div>
-              <Label htmlFor="kb-slug">Идентификатор</Label>
+              <Label htmlFor="kb-slug">Идентификатор (необязательно)</Label>
               <Input
                 id="kb-slug"
-                placeholder="finance-playbooks"
+                placeholder="создастся из названия"
                 value={form.slug}
                 onChange={(event) => setForm({ ...form, slug: event.target.value })}
               />
+              <p className="mt-1.5 text-xs text-ink-400">
+                Оставьте пустым — идентификатор построится автоматически.
+              </p>
             </div>
             <Button
               onClick={() => createBase.mutate()}
-              disabled={!form.name || !form.slug || createBase.isPending}
+              disabled={!form.name.trim() || createBase.isPending}
             >
-              <Plus className="h-4 w-4" />
+              {createBase.isPending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Plus className="h-4 w-4" />
+              )}
               Создать
             </Button>
           </CardContent>

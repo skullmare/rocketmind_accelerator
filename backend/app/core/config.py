@@ -9,9 +9,10 @@ from __future__ import annotations
 
 from enum import StrEnum
 from functools import lru_cache
+from typing import Annotated
 
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class AppEnv(StrEnum):
@@ -38,7 +39,13 @@ class Settings(BaseSettings):
     api_prefix: str = "/api/v1"
 
     frontend_url: str = "http://localhost:3000"
-    cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
+    # `NoDecode` отключает попытку pydantic-settings разобрать значение как JSON
+    # до валидатора. Без него `CORS_ORIGINS=http://localhost:3000` роняет старт
+    # приложения с SettingsError. Принимаются оба формата: список через запятую
+    # и JSON-массив.
+    cors_origins: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["http://localhost:3000"]
+    )
 
     # --- Безопасность -------------------------------------------------------
     jwt_secret: str = "insecure-development-secret-change-me"
@@ -60,12 +67,15 @@ class Settings(BaseSettings):
     # --- LLM ----------------------------------------------------------------
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
-    default_model: str = "anthropic/claude-sonnet-4.5"
-    planner_model: str = "anthropic/claude-sonnet-4.5"
+    # Дешёвая модель по умолчанию для всех агентов: стоимость запусков
+    # предсказуема, а модель конкретного агента меняется в админ-панели.
+    default_model: str = "openai/gpt-4.1-mini"
+    planner_model: str = "openai/gpt-4.1-mini"
     utility_model: str = "openai/gpt-4.1-mini"
 
     # --- Embeddings ---------------------------------------------------------
-    embedding_provider: str = "openai"
+    # OpenRouter не отдаёт эмбеддинги, поэтому для векторного поиска
+    # используется отдельный OpenAI-совместимый endpoint.
     embedding_api_key: str = ""
     embedding_base_url: str = "https://api.openai.com/v1"
     embedding_model: str = "text-embedding-3-small"
@@ -77,7 +87,12 @@ class Settings(BaseSettings):
     perplexity_model: str = "sonar"
 
     # --- S3 -----------------------------------------------------------------
+    # Адрес, по которому к хранилищу обращается backend.
     s3_endpoint_url: str = "https://s3.timeweb.cloud"
+    # Адрес для временных ссылок, которые открывает браузер. Отличается от
+    # предыдущего при локальной разработке: backend ходит в MinIO по имени
+    # сервиса (http://minio:9000), а браузеру нужен http://localhost:9000.
+    s3_public_endpoint_url: str = ""
     s3_region: str = "ru-1"
     s3_bucket: str = "raccel-files"
     s3_access_key_id: str = ""
@@ -118,11 +133,40 @@ class Settings(BaseSettings):
 
     @field_validator("cors_origins", mode="before")
     @classmethod
-    def _split_origins(cls, value: object) -> object:
-        """Позволяет задавать CORS_ORIGINS строкой через запятую."""
-        if isinstance(value, str):
-            return [item.strip() for item in value.split(",") if item.strip()]
-        return value
+    def _parse_origins(cls, value: object) -> object:
+        """Разбирает CORS_ORIGINS: JSON-массив или список через запятую."""
+        if not isinstance(value, str):
+            return value
+
+        raw = value.strip()
+        # Часть парсеров .env оставляет обрамляющие кавычки в значении —
+        # снимаем их, иначе `'["*"]'` было бы принято за имя домена.
+        if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in {"'", '"'}:
+            raw = raw[1:-1].strip()
+
+        if raw.startswith("["):
+            import json
+
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    'CORS_ORIGINS: некорректный JSON. Пример: ["*"] или '
+                    "https://app.example.com,https://admin.example.com"
+                ) from exc
+            return [str(item).strip() for item in parsed if str(item).strip()]
+
+        return [item.strip() for item in raw.split(",") if item.strip()]
+
+    @property
+    def s3_browser_endpoint(self) -> str:
+        """Адрес хранилища для ссылок, открываемых пользователем."""
+        return self.s3_public_endpoint_url or self.s3_endpoint_url
+
+    @property
+    def allow_any_origin(self) -> bool:
+        """Разрешён ли доступ с любого источника (`CORS_ORIGINS=["*"]`)."""
+        return "*" in self.cors_origins
 
     @property
     def is_production(self) -> bool:

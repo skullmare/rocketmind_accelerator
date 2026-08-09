@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from app.ai.providers.registry import create_embedding_provider
+from app.ai.providers.factory import create_embedding_provider
 from app.core.config import get_settings
 from app.core.logging import clear_log_context, configure_logging, get_logger
 from app.core.redis import close_redis, init_redis

@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.db.models.enums import AgentCategory
 from app.schemas.common import APIModel
@@ -27,6 +27,26 @@ class AIModelIn(BaseModel):
     supports_json_mode: bool = True
     is_active: bool = True
     is_default: bool = False
+
+
+class AIModelUpdateIn(BaseModel):
+    """Частичное обновление модели.
+
+    Отдельная схема нужна, потому что `AIModelIn` требует `model_key` и
+    `display_name`: обновление одного флага (например, «сделать моделью по
+    умолчанию») с ней возвращало бы 422.
+    """
+
+    display_name: str | None = Field(default=None, max_length=200)
+    description: str | None = None
+    input_price_per_1m: float | None = Field(default=None, ge=0)
+    output_price_per_1m: float | None = Field(default=None, ge=0)
+    context_window: int | None = Field(default=None, gt=0)
+    max_output_tokens: int | None = Field(default=None, gt=0)
+    supports_tools: bool | None = None
+    supports_json_mode: bool | None = None
+    is_active: bool | None = None
+    is_default: bool | None = None
 
 
 class AIModelOut(APIModel):
@@ -110,6 +130,8 @@ class AgentIn(BaseModel):
 class AgentUpdateIn(BaseModel):
     """Обновление агента. Ключ агента менять нельзя: на него ссылаются планы и история."""
 
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = Field(default=None, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
     category: AgentCategory | None = None
@@ -128,6 +150,18 @@ class AgentUpdateIn(BaseModel):
     access: dict[str, Any] | None = None
     behavior: dict[str, Any] | None = None
     sort_order: int | None = None
+
+    @field_validator("model_id", mode="before")
+    @classmethod
+    def _empty_model_is_default(cls, value: object) -> object:
+        """Пустая строка из формы означает «использовать модель по умолчанию».
+
+        Без этого выбор пункта «По умолчанию» отправлял `""`, что не
+        разбирается как UUID и возвращало 422 — модель нельзя было сменить.
+        """
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
 
 class AgentOut(APIModel):
@@ -153,6 +187,10 @@ class AgentOut(APIModel):
     behavior: dict[str, Any]
     sort_order: int
     updated_at: datetime
+    # Подключённые сущности: без них интерфейс не может показать текущее
+    # состояние переключателей инструментов и баз знаний.
+    tool_ids: list[uuid.UUID] = Field(default_factory=list)
+    knowledge_base_ids: list[uuid.UUID] = Field(default_factory=list)
 
 
 class AgentPublicOut(APIModel):
@@ -182,7 +220,8 @@ class AgentKnowledgeIn(BaseModel):
 
 class KnowledgeBaseIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
-    slug: str = Field(min_length=1, max_length=120, pattern=r"^[a-z0-9_\-]+$")
+    #: Необязателен: если не задан, генерируется из названия.
+    slug: str | None = Field(default=None, max_length=120)
     description: str | None = Field(default=None, max_length=2000)
     #: Пусто = глобальная база знаний платформы.
     company_id: uuid.UUID | None = None
@@ -244,6 +283,14 @@ class AuditLogOut(APIModel):
     ip_address: str | None = None
     payload: dict[str, Any]
     created_at: datetime
+
+
+class AuditPage(BaseModel):
+    """Страница журнала аудита."""
+
+    items: list[AuditLogOut]
+    total: int
+    has_more: bool
 
 
 class PlatformStatsOut(BaseModel):

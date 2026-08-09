@@ -13,9 +13,11 @@ help: ## Показать список команд
 setup: ## Первичная настройка: создать .env из примера
 	@test -f .env || (cp .env.example .env && echo "Создан .env — заполните ключи API")
 
-up: setup ## Поднять окружение разработки
+up: setup ## Поднять окружение разработки (с локальным S3)
 	$(COMPOSE) up -d --build
-	@echo "Frontend: http://localhost:3000   API: http://localhost:8000/docs"
+	@echo "Frontend:     http://localhost:3000"
+	@echo "API:          http://localhost:8000/docs"
+	@echo "S3 (MinIO):   http://localhost:9001  — консоль хранилища"
 
 down: ## Остановить окружение
 	$(COMPOSE) down
@@ -46,6 +48,9 @@ psql: ## Консоль PostgreSQL
 
 redis: ## Консоль Redis
 	$(COMPOSE) exec redis redis-cli
+
+s3: ## Содержимое локального бакета S3
+	$(COMPOSE) run --rm minio-init sh -c "mc alias set local http://minio:9000 $$S3_ACCESS_KEY_ID $$S3_SECRET_ACCESS_KEY >/dev/null && mc ls --recursive local/$$S3_BUCKET"
 
 test: ## Тесты backend
 	cd backend && .venv/bin/python -m pytest tests -q

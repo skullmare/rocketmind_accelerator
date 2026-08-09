@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, status
 from sqlalchemy import func, select
 
 from app.api.deps import (
@@ -38,7 +38,9 @@ from app.schemas.admin import (
     AgentUpdateIn,
     AIModelIn,
     AIModelOut,
+    AIModelUpdateIn,
     AuditLogOut,
+    AuditPage,
     DocumentOut,
     KnowledgeBaseIn,
     KnowledgeBaseOut,
@@ -76,6 +78,16 @@ def get_knowledge_admin(session: DBDep) -> KnowledgeAdminService:
     return KnowledgeAdminService(session)
 
 
+def to_agent_out(agent: Agent) -> AgentOut:
+    """Собирает DTO агента вместе с подключёнными сущностями."""
+    payload = AgentOut.model_validate(agent)
+    payload.tool_ids = [link.tool_id for link in agent.tool_links if link.is_enabled]
+    payload.knowledge_base_ids = [
+        link.knowledge_base_id for link in agent.knowledge_links if link.is_enabled
+    ]
+    return payload
+
+
 AgentAdminDep = Annotated[AgentAdminService, Depends(get_agent_admin)]
 ToolAdminDep = Annotated[ToolAdminService, Depends(get_tool_admin)]
 ModelAdminDep = Annotated[ModelAdminService, Depends(get_model_admin)]
@@ -87,7 +99,7 @@ KnowledgeAdminDep = Annotated[KnowledgeAdminService, Depends(get_knowledge_admin
 
 @router.get("/agents", response_model=list[AgentOut])
 async def list_agents(admin: AdminUser, agents: AgentAdminDep) -> list[AgentOut]:
-    return [AgentOut.model_validate(agent) for agent in await agents.list_all()]
+    return [to_agent_out(agent) for agent in await agents.list_all()]
 
 
 @router.post("/agents", response_model=AgentOut, status_code=status.HTTP_201_CREATED)
@@ -111,12 +123,12 @@ async def create_agent(
         ip_address=client_ip(request),
         payload={"key": agent.key},
     )
-    return AgentOut.model_validate(agent)
+    return to_agent_out(await agents.get(agent.id))
 
 
 @router.get("/agents/{agent_id}", response_model=AgentOut)
 async def get_agent(agent_id: UUID, admin: AdminUser, agents: AgentAdminDep) -> AgentOut:
-    return AgentOut.model_validate(await agents.get(agent_id))
+    return to_agent_out(await agents.get(agent_id))
 
 
 @router.patch("/agents/{agent_id}", response_model=AgentOut)
@@ -138,7 +150,7 @@ async def update_agent(
         ip_address=client_ip(request),
         payload={"key": agent.key, "fields": sorted(payload.model_dump(exclude_unset=True))},
     )
-    return AgentOut.model_validate(agent)
+    return to_agent_out(agent)
 
 
 @router.delete("/agents/{agent_id}", response_model=OkResponse)
@@ -168,18 +180,16 @@ async def delete_agent(
 async def set_agent_tools(
     agent_id: UUID, payload: AgentToolsIn, admin: AdminUser, agents: AgentAdminDep
 ) -> AgentOut:
-    """Подключает агенту набор инструментов."""
-    return AgentOut.model_validate(await agents.set_tools(agent_id, payload.tool_ids))
+    """Заменяет набор инструментов агента переданным списком."""
+    return to_agent_out(await agents.set_tools(agent_id, payload.tool_ids))
 
 
 @router.put("/agents/{agent_id}/knowledge", response_model=AgentOut)
 async def set_agent_knowledge(
     agent_id: UUID, payload: AgentKnowledgeIn, admin: AdminUser, agents: AgentAdminDep
 ) -> AgentOut:
-    """Подключает агенту базы знаний."""
-    return AgentOut.model_validate(
-        await agents.set_knowledge_bases(agent_id, payload.knowledge_base_ids)
-    )
+    """Заменяет набор баз знаний агента переданным списком."""
+    return to_agent_out(await agents.set_knowledge_bases(agent_id, payload.knowledge_base_ids))
 
 
 # --- Инструменты ------------------------------------------------------------
@@ -287,7 +297,7 @@ async def create_model(
 @router.patch("/models/{model_id}", response_model=AIModelOut)
 async def update_model(
     model_id: UUID,
-    payload: AIModelIn,
+    payload: AIModelUpdateIn,
     request: Request,
     admin: AdminUser,
     models: ModelAdminDep,
@@ -492,12 +502,18 @@ async def platform_stats(admin: AdminUser, session: DBDep) -> PlatformStatsOut:
     )
 
 
-@router.get("/audit", response_model=list[AuditLogOut])
+@router.get("/audit", response_model=AuditPage)
 async def platform_audit(
-    admin: AdminUser, audit: AuditDep, limit: int = 200, offset: int = 0
-) -> list[AuditLogOut]:
-    """Журнал аудита платформы."""
-    return [
-        AuditLogOut.model_validate(entry)
-        for entry in await audit.list_platform(limit=min(limit, 500), offset=offset)
-    ]
+    admin: AdminUser,
+    audit: AuditDep,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    action: str | None = Query(default=None, max_length=120),
+) -> AuditPage:
+    """Страница журнала аудита с общим количеством записей."""
+    entries, total = await audit.list_platform(limit=limit, offset=offset, action=action)
+    return AuditPage(
+        items=[AuditLogOut.model_validate(entry) for entry in entries],
+        total=total,
+        has_more=offset + len(entries) < total,
+    )

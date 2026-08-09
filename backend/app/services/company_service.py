@@ -2,55 +2,16 @@
 
 from __future__ import annotations
 
-import re
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import Conflict, NotFound, PermissionDenied, ValidationError
+from app.core.text import slugify
 from app.db.models import Company, CompanyMember, CompanyRole, User
 from app.db.models.enums import ROLE_ORDER
 from app.services.access import AccessService
-
-_SLUG_CLEAN = re.compile(r"[^a-z0-9]+")
-_TRANSLIT = str.maketrans(
-    {
-        "а": "a",
-        "б": "b",
-        "в": "v",
-        "г": "g",
-        "д": "d",
-        "е": "e",
-        "ё": "e",
-        "ж": "zh",
-        "з": "z",
-        "и": "i",
-        "й": "y",
-        "к": "k",
-        "л": "l",
-        "м": "m",
-        "н": "n",
-        "о": "o",
-        "п": "p",
-        "р": "r",
-        "с": "s",
-        "т": "t",
-        "у": "u",
-        "ф": "f",
-        "х": "h",
-        "ц": "c",
-        "ч": "ch",
-        "ш": "sh",
-        "щ": "sch",
-        "ъ": "",
-        "ы": "y",
-        "ь": "",
-        "э": "e",
-        "ю": "yu",
-        "я": "ya",
-    }
-)
 
 
 class CompanyService:
@@ -214,8 +175,7 @@ class CompanyService:
 
     async def _unique_slug(self, name: str) -> str:
         """Формирует уникальный человекочитаемый идентификатор компании."""
-        base = _SLUG_CLEAN.sub("-", name.lower().translate(_TRANSLIT)).strip("-")
-        base = base[:80] or "company"
+        base = slugify(name) or "company"
 
         exists = await self._session.scalar(
             select(func.count(Company.id)).where(Company.slug == base)
