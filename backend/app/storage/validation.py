@@ -35,6 +35,12 @@ ALLOWED_CONTENT_TYPES: dict[str, tuple[str, ...]] = {
 _FILENAME_SAFE = re.compile(r"[^A-Za-z0-9А-Яа-яЁё._ -]")
 MAX_FILENAME_LENGTH = 200
 
+#: Из чего можно составлять ключ объекта в хранилище. Уже, чем имя файла:
+#: кириллица и пробелы в имени сохраняются, а в ключе — нет (см.
+#: `object_key_slug`).
+_KEY_UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
+MAX_KEY_NAME_LENGTH = 80
+
 
 @dataclass(frozen=True, slots=True)
 class ValidatedUpload:
@@ -63,6 +69,39 @@ def sanitize_filename(raw: str) -> str:
     name = _FILENAME_SAFE.sub("_", name)
     name = name.lstrip(".") or "file"
     return name[:MAX_FILENAME_LENGTH]
+
+
+def to_ascii(value: str) -> str:
+    """Оставляет от строки только ASCII-символы.
+
+    Диакритика раскладывается на букву и знак (NFKD), знак отбрасывается —
+    `Wörter` превращается в `Worter`. Кириллица раскладке не поддаётся и
+    исчезает целиком: транслитерация потребовала бы отдельной библиотеки
+    ради косметики, тогда как читаемое имя файла и так хранится в БД.
+    """
+    return unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
+
+
+def object_key_slug(filename: str) -> str:
+    """Готовит имя файла к использованию в ключе объекта S3.
+
+    Ключ обязан быть ASCII без пробелов. Подпись SigV4 считается по
+    процентно-кодированному пути, и S3-совместимые хранилища кодируют его
+    не одинаково: ключ с кириллицей или пробелом подписывается клиентом и
+    проверяется сервером по-разному, запись отбивается `SignatureDoesNotMatch`.
+    У самого AWS такой записи нет, поэтому расхождение всплывает только в
+    production.
+
+    Читаемость ключа при этом теряется — исходное имя остаётся в
+    `stored_files.filename` и подставляется в заголовок скачивания.
+    """
+    stem, dot, extension = filename.rpartition(".")
+    if not dot:
+        stem, extension = filename, ""
+
+    stem = _KEY_UNSAFE.sub("-", to_ascii(stem)).strip("-._")[:MAX_KEY_NAME_LENGTH] or "file"
+    extension = _KEY_UNSAFE.sub("", to_ascii(extension)).lower()
+    return f"{stem}.{extension}" if extension else stem
 
 
 def validate_upload(

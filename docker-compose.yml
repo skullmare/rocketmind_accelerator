@@ -96,6 +96,15 @@ services:
     # Ходы агентов выполняются здесь: они длятся минуты и не должны
     # блокировать веб-процесс.
     command: ["arq", "app.workers.worker.WorkerSettings"]
+    # Образ общий с API, а проверка в нём — HTTP-запрос к /health. Воркер
+    # веб-сервер не поднимает, поэтому унаследованная проверка не проходит
+    # никогда; живость arq видна по его отметке в Redis.
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.workers.health"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
 
   frontend:
     build:

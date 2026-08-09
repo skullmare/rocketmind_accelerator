@@ -10,7 +10,12 @@
 # Отличия от разработки:
 #   * нет монтирования исходников и hot-reload;
 #   * несколько воркеров uvicorn;
-#   * порты БД и Redis не публикуются наружу;
+#   * наружу опубликованы только порты nginx;
+#
+# Списки ports и volumes Compose объединяет с базовым файлом, а не заменяет:
+# пустой список ничего не отменил бы, поэтому снятие портов и bind-mount'ов
+# помечено тегом !override. Без него api и frontend остались бы доступны из
+# интернета напрямую, в обход TLS и ограничения частоты запросов.
 #   * миграции выполняются отдельным одноразовым сервисом, а не при старте
 #     каждого инстанса API — иначе несколько реплик начнут мигрировать разом;
 #   * перед API стоит nginx с TLS и правильной обработкой SSE.
@@ -18,7 +23,7 @@
 
 services:
   postgres:
-    ports: []
+    ports: !override []
     volumes:
       - postgres-data:/var/lib/postgresql/data
     deploy:
@@ -26,7 +31,7 @@ services:
         limits: {memory: 2G}
 
   redis:
-    ports: []
+    ports: !override []
     deploy:
       resources:
         limits: {memory: 768M}
@@ -43,8 +48,8 @@ services:
 
   api:
     env_file: [.env.production]
-    volumes: []
-    ports: []
+    volumes: !override []
+    ports: !override []
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -61,7 +66,7 @@ services:
 
   worker:
     env_file: [.env.production]
-    volumes: []
+    volumes: !override []
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -81,8 +86,8 @@ services:
         # переменных окружения контейнера уже нет. Без этого аргумента образ
         # соберётся с localhost:8000, и в production фронтенд не найдёт API.
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?NEXT_PUBLIC_API_URL обязателен}
-    volumes: []
-    ports: []
+    volumes: !override []
+    ports: !override []
     command: ["node", "server.js"]
 
   nginx:
