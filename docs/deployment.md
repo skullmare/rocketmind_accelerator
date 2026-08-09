@@ -15,6 +15,7 @@ Linux · Docker Compose · PostgreSQL 16 + pgvector · Redis 7 · nginx
 | `frontend` | `./frontend` | Next.js | 3000 |
 | `minio` | `minio/minio` | Локальное S3 (**только разработка**) | 9000 / 9001 |
 | `nginx` | `nginx:1.27-alpine` | TLS, маршрутизация, SSE (только prod) | 80/443 |
+| `certbot` | `certbot/certbot` | Продление сертификата Let's Encrypt (только prod) | — |
 
 `api` и `worker` собираются из одного образа с разными командами: общий код,
 общие модели, разный профиль нагрузки.
@@ -156,24 +157,120 @@ docker compose --env-file .env.production \
   (иначе несколько реплик начнут мигрировать одновременно);
 * `api` запускается с 4 воркерами uvicorn, `worker` — в 2 репликах;
 * порты PostgreSQL и Redis наружу не публикуются;
-* frontend работает из `standalone`-сборки без исходников;
-* перед приложением стоит nginx с TLS.
+* frontend работает из `standalone`-сборки без исходников, а `NEXT_PUBLIC_API_URL`
+  передаётся аргументом сборки: в браузере переменных окружения контейнера уже
+  нет, адрес API вшивается в бандл;
+* перед приложением стоит nginx с TLS и certbot, продлевающий сертификат.
+
+Файл `.env` разработки на production-сервере не нужен: Compose объединяет
+списки `env_file`, поэтому базовый файл помечает его как необязательный, а
+значения приходят из `.env.production`.
+
+### Развёртывание с нуля на облачном сервере Timeweb
+
+Порядок для чистого сервера и домена, купленного у стороннего регистратора
+(здесь — reg.ru). Занимает около получаса, из которых большая часть —
+ожидание DNS и сборки образов.
+
+**1. Сервер.** В панели Timeweb Cloud создайте облачный сервер: Ubuntu 24.04,
+минимум 4 vCPU / 8 ГБ RAM / 80 ГБ диска. Меньше 8 ГБ брать не стоит: сборка
+frontend и одновременная работа PostgreSQL, Redis, API и двух воркеров в 4 ГБ
+не помещаются. Готовый образ «Docker» избавляет от шага 3.
+
+**2. DNS.** У Timeweb возьмите публичный IPv4 сервера. В панели reg.ru для
+домена `devivan.ru` укажите A-записи:
+
+| Имя | Тип | Значение |
+|---|---|---|
+| `@` | A | IP сервера |
+| `www` | A | IP сервера |
+
+Дождитесь распространения — `dig +short devivan.ru` должен вернуть этот IP.
+Пока DNS не разрешается, сертификат выпустить нельзя: Let's Encrypt проверяет
+владение доменом обращением к нему по HTTP.
+
+**3. Docker** (если образ сервера без него):
+
+```bash
+curl -fsSL https://get.docker.com | sh
+```
+
+**4. Код и окружение:**
+
+```bash
+git clone <repo> && cd rocketmind_accelerator
+make setup-prod        # создаст .env.production
+```
+
+Заполните `.env.production`. Минимум, что нужно поменять под свой домен:
+
+```ini
+FRONTEND_URL=https://devivan.ru
+CORS_ORIGINS=https://devivan.ru
+NEXT_PUBLIC_API_URL=https://devivan.ru
+YOOKASSA_RETURN_URL=https://devivan.ru/billing
+BOOTSTRAP_ADMIN_EMAIL=<ваш адрес>
+```
+
+Секреты генерируются на месте:
+
+```bash
+openssl rand -hex 32                    # JWT_SECRET
+docker run --rm python:3.11-slim sh -c \
+  "pip install -q cryptography && python -c \
+  'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'"
+                                        # SECRET_ENCRYPTION_KEY
+```
+
+`POSTGRES_PASSWORD` придумайте сами и продублируйте в `DATABASE_URL` —
+это одно и то же значение в двух местах. `ROUTERAI_API_KEY` берётся на
+<https://routerai.ru/settings/keys>, реквизиты `S3_*` — в разделе
+S3-хранилища Timeweb (там же создайте бакет и закройте публичный доступ).
+
+```bash
+make prod-check        # откажет, пока остались заглушки CHANGE_ME
+```
+
+**5. Сертификат и запуск:**
+
+```bash
+make prod-cert EMAIL=<ваш адрес> ARGS="www.devivan.ru"
+make prod-up
+```
+
+Первая сборка занимает 5–15 минут. Готовность:
+
+```bash
+curl -sS https://devivan.ru/health     # {"status":"ok"}
+make prod-logs
+```
+
+Откройте <https://devivan.ru>, войдите под адресом из
+`BOOTSTRAP_ADMIN_EMAIL` — этот пользователь получит роль системного
+администратора.
 
 ### TLS
 
-Положите сертификаты в `infra/nginx/certs/`:
-
-```
-infra/nginx/certs/fullchain.pem
-infra/nginx/certs/privkey.pem
-```
-
-Например, через certbot:
+Сертификат выпускается одной командой; домен берётся из `FRONTEND_URL`
+в `.env.production`, дополнительные имена передаются через `ARGS`:
 
 ```bash
-certbot certonly --standalone -d app.rocketmin.ai
-cp /etc/letsencrypt/live/app.rocketmin.ai/{fullchain,privkey}.pem infra/nginx/certs/
+make prod-cert EMAIL=admin@devivan.ru ARGS="www.devivan.ru"
 ```
+
+Скрипт `infra/scripts/init-letsencrypt.sh` сам выбирает способ проверки
+домена: если стек ещё не поднят — поднимает временный сервер на порту 80
+(`--standalone`), если nginx уже работает — проверяется через его каталог
+`/.well-known/acme-challenge/` без простоя. Готовые файлы кладутся в
+`infra/nginx/certs/{fullchain,privkey}.pem` — по этим путям их читает nginx.
+
+Продление автоматическое: сервис `certbot` дважды в сутки проверяет срок и
+за 30 дней до конца обновляет сертификат, копируя новые файлы туда же, а
+nginx раз в сутки перечитывает конфигурацию и подхватывает их. Ручных
+действий раз в 90 дней не требуется.
+
+Если сертификат уже выпущен другим способом — просто положите
+`fullchain.pem` и `privkey.pem` в `infra/nginx/certs/`.
 
 ### Файловое хранилище
 
@@ -308,6 +405,9 @@ docker compose exec api alembic downgrade -1
 | 401 сразу после входа | `COOKIE_SECURE=true` без HTTPS | Выключить в разработке |
 | CORS-ошибки в браузере | Неверный `CORS_ORIGINS` | Указать точный origin фронтенда или `["*"]` |
 | Расходы не сходятся со счётом RouterAI | Стоимость считается по прайс-листу каталога, провайдер её в ответе не возвращает | Обновить цены в `/admin/models`; сверить расход в кабинете RouterAI |
+| В production браузер стучится на `localhost:8000` | Образ frontend собран без `NEXT_PUBLIC_API_URL` | Задать переменную в `.env.production` и пересобрать: `make prod-up` |
+| nginx не стартует: `cannot load certificate` | Сертификата ещё нет | `make prod-cert EMAIL=…` до `make prod-up` |
+| Certbot: `Timeout during connect` | DNS не указывает на сервер или порт 80 закрыт | `dig +short <домен>`, проверить фаервол Timeweb |
 | Файл не скачивается локально | Не задан `S3_PUBLIC_ENDPOINT_URL` | Должен быть `http://localhost:9000` |
 | `NoSuchBucket` при загрузке | Бакет не создан | `docker compose up minio-init` |
 | `ENOMEM: not enough memory, scandir` во frontend | Контейнеру не хватило памяти на обход дерева маршрутов | Дать Docker больше памяти (нужно ~4 ГБ на всё окружение); проверить, что `WATCHPACK_POLLING=false`, и при необходимости снизить `FRONTEND_NODE_OPTIONS` |

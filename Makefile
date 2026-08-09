@@ -9,7 +9,7 @@ PROD := docker compose --env-file .env.production -f docker-compose.yml -f docke
 
 .PHONY: help setup setup-prod up down restart logs ps migrate migration seed shell psql \
         redis s3 test lint format typecheck check frontend-install frontend-lint \
-        frontend-build prod-check prod-up prod-down backup clean
+        frontend-build prod-check prod-cert prod-up prod-down prod-logs backup clean
 
 help: ## Показать список команд
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -99,8 +99,14 @@ prod-check: ## Проверить конфигурацию production перед
 		(echo "COOKIE_SECURE должен быть true в production"; exit 1)
 	@echo "Конфигурация production заполнена"
 
+prod-cert: ## Выпустить TLS-сертификат: make prod-cert EMAIL=admin@example.com
+	@EMAIL="$(EMAIL)" DOMAIN="$(DOMAIN)" infra/scripts/init-letsencrypt.sh $(ARGS)
+
 prod-up: prod-check ## Запустить production-конфигурацию
 	$(PROD) up -d --build
+
+prod-logs: ## Логи production-конфигурации
+	$(PROD) logs -f --tail=100
 
 prod-down: ## Остановить production-конфигурацию
 	$(PROD) down

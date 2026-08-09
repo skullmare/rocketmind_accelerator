@@ -28,8 +28,16 @@ make up        # поднимет всё окружение
 и S3-хранилище поднимаются в Docker. Через тот же ключ идут языковые модели,
 эмбеддинги и веб-поиск — других внешних сервисов настраивать не нужно.
 
-Для production: `make setup-prod` создаст `.env.production`, а `make prod-check`
-проверит его перед запуском.
+Развёртывание на сервере — три команды после заполнения `.env.production`:
+
+```bash
+make setup-prod                          # создаст .env.production из примера
+make prod-cert EMAIL=admin@example.com   # TLS Let's Encrypt, дальше продлевается сам
+make prod-up                             # сборка и запуск
+```
+
+`make prod-check` проверит конфигурацию до запуска. Пошаговый разбор для
+облачного сервера Timeweb — в [`docs/deployment.md`](docs/deployment.md).
 
 Первый вход: укажите email из `BOOTSTRAP_ADMIN_EMAIL` — этот пользователь
 получит роль системного администратора со всеми правами. Остальным доступ к
