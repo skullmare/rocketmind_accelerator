@@ -129,26 +129,33 @@ async def stream_run(
 ) -> StreamingResponse:
     """SSE-поток событий хода."""
     run, _ = context
+    run_id = run.id
     start_from = _resolve_start_seq(last_event_id, after_seq)
 
+    # Догон пропущенного читается здесь, а не внутри генератора: сессия БД —
+    # зависимость запроса, и её закрывают до того, как тело ответа начнёт
+    # отдаваться. Обращение к ней из генератора оставляло соединение
+    # незакрытым до сборки мусора.
+    replayed = await bus.replay(session, run_id, after_seq=start_from)
+    run_finished = run.status in TERMINAL_RUN_STATUSES
+
     async def event_source() -> AsyncIterator[str]:
-        yield _format_sse("connected", {"run_id": str(run.id), "from_seq": start_from}, None)
+        yield _format_sse("connected", {"run_id": str(run_id), "from_seq": start_from}, None)
 
         # 1. Догоняем пропущенное.
-        replayed = await bus.replay(session, run.id, after_seq=start_from)
         last_seq = start_from
         for event in replayed:
             last_seq = event.seq
             yield _format_sse(event.type.value, event.to_sse_data(), event.seq)
 
         # Ход уже завершён — незачем держать соединение.
-        if run.status in TERMINAL_RUN_STATUSES and replayed:
+        if run_finished and replayed:
             yield _format_sse("stream_closed", {"reason": "run_finished"}, None)
             return
 
         # 2. Слушаем новые события с периодическим heartbeat.
         queue: asyncio.Queue[str] = asyncio.Queue(maxsize=256)
-        consumer = asyncio.create_task(_pump(bus, run.id, last_seq, queue))
+        consumer = asyncio.create_task(_pump(bus, run_id, last_seq, queue))
         started = datetime.now(UTC)
 
         try:

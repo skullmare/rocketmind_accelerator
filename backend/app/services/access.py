@@ -106,7 +106,9 @@ class AccessService:
     ) -> tuple[StoredFile, CompanyAccess]:
         """Подтверждает доступ к файлу."""
         stored = await self._session.get(StoredFile, file_id)
-        if stored is None:
+        # Файл платформы (документ глобальной базы знаний) не принадлежит ни
+        # одной компании — значит, и доступа через компанию к нему нет.
+        if stored is None or stored.company_id is None:
             raise NotFound("Файл не найден")
 
         access = await self.company_access(user, stored.company_id)

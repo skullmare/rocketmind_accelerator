@@ -78,13 +78,19 @@ routes → services → {models, ai, storage, knowledge, billing}
 | `agent_tools`, `agent_knowledge_bases` | Связи агента | |
 | `knowledge_bases` | Базы знаний | `company_id` (NULL = глобальная) |
 | `documents`, `document_chunks` | Документы и вектора | `embedding vector(1536)` |
-| `files` | Метаданные объектов S3 | `object_key`, `checksum`, `scan_status` |
+| `files` | Метаданные объектов S3 | `company_id` (NULL = файл платформы), `object_key`, `checksum`, `scan_status` |
 | `subscriptions`, `usage_records` | Биллинг | `plan`, `cost_usd` |
 | `audit_logs` | Аудит | `action`, `actor_user_id` |
 | `integration_secrets` | Секреты интеграций | `encrypted_value` |
 
 Перечисления хранятся строками, а не нативным PostgreSQL enum: добавление
 значения не требует миграции типа и блокировки таблицы.
+
+Все таблицы наследуют `eager_defaults = True` (`app/db/base.py`): значения,
+которые вычисляет БД (`created_at`, `updated_at`), забираются сразу через
+`RETURNING`. Иначе после `UPDATE` атрибут остаётся «просроченным», и первое
+обращение к нему при сборке DTO ответа уходит в БД вне greenlet-контекста —
+запрос падает с `MissingGreenlet`, хотя изменение уже сохранено.
 
 ---
 
@@ -261,6 +267,12 @@ class MyTool(BaseTool):
 2. Метод сервиса в `app/services/` (проверки доступа — здесь).
 3. Роут в `app/api/v1/routes/`, зарегистрировать в `router.py`.
 4. Тест на права доступа.
+
+Если ответ — поток (`StreamingResponse`), все обращения к БД делаются **до**
+возврата ответа. Сессия — зависимость запроса, и она закрывается раньше, чем
+начинает отдаваться тело потока: запрос из генератора берёт из пула новое
+соединение, которое уже некому вернуть. Так работает `GET /runs/{id}/stream` —
+replay читается в теле обработчика, а генератор оперирует готовым списком.
 
 ---
 

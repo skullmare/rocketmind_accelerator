@@ -419,7 +419,10 @@ async def upload_document(
 
     data = await upload.read()
     stored = await files.upload(
-        company_id=base.company_id or admin.id,
+        # У глобальной базы знаний компании-владельца нет: файл принадлежит
+        # платформе. Подставлять сюда id администратора нельзя — это чужой
+        # тип идентификатора, и запись падала на внешнем ключе компании.
+        company_id=base.company_id,
         project_id=None,
         uploader=admin,
         data=data,

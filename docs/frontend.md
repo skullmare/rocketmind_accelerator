@@ -199,6 +199,13 @@ npm run lint         # ESLint
 npm run typecheck    # tsc --noEmit
 ```
 
+Линт вызывается напрямую `eslint .`: команда `next lint` и ключ `eslint`
+в `next.config.mjs` удалены в Next 16. Конфигурация — плоская
+(`eslint.config.mjs`) и собирается из двух экспортов `eslint-config-next`:
+`core-web-vitals` (App Router, доступность, Core Web Vitals) и `typescript`.
+Второй обязателен: без него плагин `@typescript-eslint` не подключается,
+и правила с его префиксом роняют запуск целиком.
+
 Переменная сборки: `NEXT_PUBLIC_API_URL` — адрес backend. Вшивается в
 клиентский бандл на этапе `npm run build`, поэтому в Docker передаётся
 как `ARG`.

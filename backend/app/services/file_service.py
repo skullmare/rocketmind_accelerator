@@ -1,7 +1,10 @@
 """Файлы пользователей: загрузка, скачивание, удаление.
 
 Принципы изоляции:
-  * файл всегда принадлежит компании; ключ объекта содержит `company_id`;
+  * файл принадлежит компании, и ключ объекта содержит `company_id`;
+    исключение — файлы платформы (`company_id = None`, документы глобальных
+    баз знаний): они лежат в префиксе `platform/` и недоступны через
+    пользовательские маршруты;
   * прямых публичных ссылок нет — только presigned-URL с коротким TTL,
     выдаваемая после проверки прав в API;
   * тип файла определяется по содержимому, а не по расширению;
@@ -43,21 +46,26 @@ class FileService:
     async def upload(
         self,
         *,
-        company_id: UUID,
+        company_id: UUID | None,
         project_id: UUID | None,
         uploader: User,
         data: bytes,
         filename: str,
         content_type: str,
     ) -> StoredFile:
-        """Проверяет файл, кладёт в хранилище и создаёт запись."""
+        """Проверяет файл, кладёт в хранилище и создаёт запись.
+
+        `company_id = None` — загрузка платформы (глобальная база знаний):
+        квоты компаний к ней не применяются, потому что владельца-компании нет.
+        """
         validated = validate_upload(
             data=data,
             declared_filename=filename,
             declared_content_type=content_type,
             max_size_bytes=self._settings.max_upload_size_bytes,
         )
-        await self._quota.assert_can_upload(company_id, validated.size_bytes)
+        if company_id is not None:
+            await self._quota.assert_can_upload(company_id, validated.size_bytes)
 
         existing = await self._find_by_checksum(company_id, validated.checksum)
         if existing is not None:
@@ -72,7 +80,10 @@ class FileService:
             key=key,
             data=data,
             content_type=validated.content_type,
-            metadata={"company_id": str(company_id), "uploader": str(uploader.id)},
+            metadata={
+                "company_id": str(company_id) if company_id else "platform",
+                "uploader": str(uploader.id),
+            },
         )
 
         stored = StoredFile(
@@ -93,11 +104,14 @@ class FileService:
         await self._session.flush()
         return stored
 
-    async def _find_by_checksum(self, company_id: UUID, checksum: str) -> StoredFile | None:
+    async def _find_by_checksum(self, company_id: UUID | None, checksum: str) -> StoredFile | None:
+        owner = (
+            StoredFile.company_id.is_(None)
+            if company_id is None
+            else StoredFile.company_id == company_id
+        )
         result = await self._session.execute(
-            select(StoredFile)
-            .where(StoredFile.company_id == company_id, StoredFile.checksum == checksum)
-            .limit(1)
+            select(StoredFile).where(owner, StoredFile.checksum == checksum).limit(1)
         )
         return result.scalar_one_or_none()
 
