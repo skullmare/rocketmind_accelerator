@@ -31,6 +31,21 @@ from app.storage.validation import object_key_slug
 log = get_logger(__name__)
 
 
+def _header_safe_metadata(metadata: dict[str, str] | None) -> dict[str, str]:
+    """Приводит имена метаданных к виду, безопасному для HTTP-заголовков.
+
+    Метаданные уезжают заголовками `x-amz-meta-<имя>` и входят в подпись SigV4.
+    Подчёркивание в имени заголовка формально допустимо, но шлюзы
+    S3-совместимых хранилищ его нормализуют, и посчитанная клиентом подпись у
+    сервера не сходится: запись отбивается `SignatureDoesNotMatch`. AWS так не
+    делает, поэтому расхождение всплывает только на стороннем S3.
+
+    Имена приводятся здесь, а не у вызывающих: ограничение принадлежит
+    транспорту, а не доменной логике, — и одно место закрывает всех.
+    """
+    return {name.replace("_", "-").lower(): value for name, value in (metadata or {}).items()}
+
+
 def _content_disposition(filename: str) -> str:
     """Заголовок скачивания для имени с кириллицей — по RFC 6266.
 
@@ -147,7 +162,7 @@ class S3Storage:
             Key=key,
             Body=data,
             ContentType=content_type,
-            Metadata=metadata or {},
+            Metadata=_header_safe_metadata(metadata),
             # Явно запрещаем публичный доступ на уровне объекта.
             ACL="private",
         )
