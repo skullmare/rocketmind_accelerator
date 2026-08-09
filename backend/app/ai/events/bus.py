@@ -6,6 +6,9 @@
                                                     │
     браузер ◀──SSE── API-инстанс ◀──SUBSCRIBE───────┘
 
+Порядок на стороне читателя важен: сначала подписка, потом догон из БД.
+Обратный порядок теряет всё, что опубликовано между выборкой и подпиской.
+
 Почему так, а не «просто in-memory очередь»:
   * запуск выполняется в arq-воркере, а SSE держит API-инстанс — нужен транспорт
     между процессами;
@@ -23,6 +26,7 @@ from typing import Any
 from uuid import UUID
 
 from redis.asyncio import Redis
+from redis.asyncio.client import PubSub
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -138,27 +142,50 @@ class EventBus:
             for row in rows.scalars()
         ]
 
-    async def subscribe(self, run_id: UUID) -> AsyncIterator[RunEventModel]:
-        """Асинхронный поток новых событий запуска."""
+    async def open_subscription(self, run_id: UUID) -> EventSubscription:
+        """Открывает подписку на события запуска.
+
+        Подписка открывается отдельным вызовом, а не при первом чтении:
+        подписаться нужно **до** того, как читатель догонит пропущенное из
+        БД, иначе всё опубликованное за время догона потеряется — в выборку
+        оно уже не попало, а подписки ещё не было.
+        """
+        channel = channel_for(run_id)
         pubsub = self._redis.pubsub()
-        await pubsub.subscribe(channel_for(run_id))
-        try:
-            async for message in pubsub.listen():
-                if message.get("type") != "message":
-                    continue
-                try:
-                    data = json.loads(message["data"])
-                    yield RunEventModel(
-                        seq=data["seq"],
-                        type=EventType(data["type"]),
-                        run_id=data["run_id"],
-                        step_key=data.get("step_key"),
-                        agent_key=data.get("agent_key"),
-                        payload=data.get("payload", {}),
-                        ts=datetime.fromisoformat(data["ts"]),
-                    )
-                except (ValueError, KeyError) as exc:
-                    log.warning("event_decode_failed", error=str(exc))
-        finally:
-            await pubsub.unsubscribe(channel_for(run_id))
-            await pubsub.aclose()
+        await pubsub.subscribe(channel)
+        return EventSubscription(pubsub, channel)
+
+
+class EventSubscription:
+    """Открытая подписка на канал запуска.
+
+    Между открытием и первым чтением сообщения не теряются: они копятся на
+    соединении с Redis, поэтому читать можно начать позже — этим и пользуется
+    SSE-поток, чтобы сначала отдать историю из БД.
+    """
+
+    def __init__(self, pubsub: PubSub, channel: str) -> None:
+        self._pubsub = pubsub
+        self._channel = channel
+
+    async def __aiter__(self) -> AsyncIterator[RunEventModel]:
+        async for message in self._pubsub.listen():
+            if message.get("type") != "message":
+                continue
+            try:
+                data = json.loads(message["data"])
+                yield RunEventModel(
+                    seq=data["seq"],
+                    type=EventType(data["type"]),
+                    run_id=data["run_id"],
+                    step_key=data.get("step_key"),
+                    agent_key=data.get("agent_key"),
+                    payload=data.get("payload", {}),
+                    ts=datetime.fromisoformat(data["ts"]),
+                )
+            except (ValueError, KeyError) as exc:
+                log.warning("event_decode_failed", error=str(exc))
+
+    async def aclose(self) -> None:
+        await self._pubsub.unsubscribe(self._channel)
+        await self._pubsub.aclose()
