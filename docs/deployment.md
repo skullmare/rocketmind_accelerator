@@ -387,6 +387,7 @@ gunzip -c backups/raccel-20260808-120000.sql.gz | \
 |---|---|---|
 | Живость API | `GET /health` | `200 {"status":"ok"}` |
 | Готовность | `GET /health/ready` | `200`; `503` если БД или Redis недоступны |
+| Живость воркера | `python -m app.workers.health` в контейнере (это же и HEALTHCHECK) | Код 0, пока arq обновляет отметку в Redis раз в 30 с |
 | Показатели платформы | `GET /api/v1/admin/stats` | Требует права «Просмотр обзора и журнала аудита» |
 
 Логи — JSON в stdout (собираются любым агрегатором). Ключевые события:
@@ -444,6 +445,7 @@ docker compose exec api alembic downgrade -1
 | Файл не скачивается локально | Не задан `S3_PUBLIC_ENDPOINT_URL` | Должен быть `http://localhost:9000` |
 | `NoSuchBucket` при загрузке | Бакет не создан | `docker compose up minio-init` |
 | `502` при загрузке файла с русским именем, а `put_object` из контейнера проходит | Кириллица и пробелы в ключе объекта: хранилище кодирует путь в подписи иначе, чем клиент | Обновиться — ключ приводится к ASCII (`object_key_slug`); имя файла остаётся в БД |
+| `worker` вечно `unhealthy`, задачи при этом выполняются | Проверка из общего с API образа опрашивала HTTP-порт, которого у arq нет | Обновиться: живость воркера проверяется по его отметке в Redis |
 | `ENOMEM: not enough memory, scandir` во frontend | Контейнеру не хватило памяти на обход дерева маршрутов | Дать Docker больше памяти (нужно ~4 ГБ на всё окружение); проверить, что `WATCHPACK_POLLING=false`, и при необходимости снизить `FRONTEND_NODE_OPTIONS` |
 | Правки в `src` не подхватываются (macOS, Windows) | inotify не проходит сквозь bind-mount | `WATCHPACK_POLLING=true` в `.env` |
 
