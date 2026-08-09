@@ -45,13 +45,16 @@ export interface Member {
   user: User;
 }
 
+/** Проект либо в работе, либо в архиве — третьего состояния нет. */
+export type ProjectStatus = "active" | "archived";
+
 export interface Project {
   id: string;
   company_id: string;
   name: string;
   description: string | null;
   goal: string | null;
-  status: "active" | "archived";
+  status: ProjectStatus;
   created_at: string;
   updated_at: string;
 }

@@ -123,7 +123,7 @@ routes → services → {models, ai, storage, knowledge, billing}
 | DELETE | `/companies/{id}` | Удаление; остаток уходит владельцу (только владелец) |
 | GET/POST | `/companies/{id}/members` | Участники |
 | PATCH/DELETE | `/companies/{id}/members/{member_id}` | Роль / удаление (admin и owner) |
-| GET/POST | `/companies/{id}/projects` | Проекты (`include_archived`). При создании можно сразу отправить `first_message` |
+| GET/POST | `/companies/{id}/projects` | Проекты (`status=active` по умолчанию, `status=archived` — архив). При создании можно сразу отправить `first_message` |
 | GET/PATCH | `/projects/{id}` | Проект |
 | DELETE | `/projects/{id}` | Удаление (автор проекта или admin компании) |
 | POST | `/projects/{id}/archive` · `/restore` | Архивация |

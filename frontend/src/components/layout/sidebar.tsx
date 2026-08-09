@@ -64,7 +64,7 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   // В боковой панели только активные проекты: архив — это раздел «Дашборд»,
   // а не постоянно висящий перед глазами список.
   const projects = useQuery({
-    queryKey: ["projects", current?.company.id, false],
+    queryKey: ["projects", current?.company.id, "active"],
     queryFn: () => api.projects.list(current!.company.id),
     enabled: Boolean(current),
   });

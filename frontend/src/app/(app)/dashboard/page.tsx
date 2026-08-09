@@ -6,6 +6,10 @@
  * Проект можно убрать двумя способами, и это разные вещи: архив прячет его
  * из работы, сохраняя переписку, а удаление уничтожает её насовсем. Поэтому
  * архив доступен любому участнику, а удаление требует подтверждения.
+ *
+ * Архив — отдельный список, а не подмешивание к активным проектам: это
+ * разные режимы работы. Кнопка переключает список и всегда называет то,
+ * что покажет, а не то, что показано сейчас.
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -31,7 +35,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import { useCurrentCompany } from "@/lib/store";
-import type { Project } from "@/lib/types";
+import type { Project, ProjectStatus } from "@/lib/types";
 import { cn, formatRelative, formatRub } from "@/lib/utils";
 
 export default function DashboardPage() {
@@ -41,11 +45,12 @@ export default function DashboardPage() {
   const companyId = current?.company.id;
   const canWrite = current?.role !== "viewer";
 
-  const [showArchived, setShowArchived] = useState(false);
+  const [status, setStatus] = useState<ProjectStatus>("active");
+  const showingArchive = status === "archived";
 
   const projects = useQuery({
-    queryKey: ["projects", companyId, showArchived],
-    queryFn: () => api.projects.list(companyId!, showArchived),
+    queryKey: ["projects", companyId, status],
+    queryFn: () => api.projects.list(companyId!, status),
     enabled: Boolean(companyId),
   });
 
@@ -111,11 +116,14 @@ export default function DashboardPage() {
         <div className="flex items-center gap-2">
           <Button
             variant="outline"
-            onClick={() => setShowArchived((value) => !value)}
-            aria-pressed={showArchived}
+            onClick={() => setStatus(showingArchive ? "active" : "archived")}
           >
-            <Archive className="h-4 w-4" />
-            {showArchived ? "Скрыть архив" : "Показать архив"}
+            {showingArchive ? (
+              <ArchiveRestore className="h-4 w-4" />
+            ) : (
+              <Archive className="h-4 w-4" />
+            )}
+            {showingArchive ? "Активные проекты" : "Архивные проекты"}
           </Button>
           <Button onClick={() => createProject.mutate()} disabled={createProject.isPending}>
             <Plus className="h-4 w-4" />
@@ -126,7 +134,7 @@ export default function DashboardPage() {
 
       {/* Баланс и расход: тарифов нет, работу ограничивает только баланс */}
       {balance.data ? (
-        <div className="mb-8 grid gap-4 sm:grid-cols-3">
+        <div className="mb-8 grid gap-4 sm:grid-cols-2">
           <StatCard
             label="Баланс компании"
             value={formatRub(balance.data.amount_rub)}
@@ -142,11 +150,6 @@ export default function DashboardPage() {
             label="Расход за 30 дней"
             value={formatRub(summary.data?.cost_rub ?? 0)}
             hint={`${summary.data?.calls ?? 0} вызовов агентов`}
-          />
-          <StatCard
-            label="Запусков за 30 дней"
-            value={String(summary.data?.runs ?? 0)}
-            hint={`${projects.data?.length ?? 0} активных проектов`}
           />
         </div>
       ) : null}
@@ -164,7 +167,7 @@ export default function DashboardPage() {
         </Card>
       ) : null}
 
-      {/* Проекты */}
+      {/* Проекты: активные или архивные — по выбранному режиму */}
       {projects.isLoading ? (
         <div className="grid gap-4 sm:grid-cols-2">
           <Skeleton className="h-28" />
@@ -186,6 +189,20 @@ export default function DashboardPage() {
             />
           ))}
         </div>
+      ) : showingArchive ? (
+        <Card>
+          <EmptyState
+            icon={Archive}
+            title="В архиве пусто"
+            description="Сюда попадают проекты, убранные из работы. Переписка в них сохраняется, и любой можно вернуть."
+            action={
+              <Button variant="outline" onClick={() => setStatus("active")}>
+                <ArchiveRestore className="h-4 w-4" />
+                Активные проекты
+              </Button>
+            }
+          />
+        </Card>
       ) : (
         <Card>
           <EmptyState

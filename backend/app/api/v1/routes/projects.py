@@ -23,7 +23,7 @@ from app.api.deps import (
     client_ip,
 )
 from app.core.errors import PermissionDenied, QuotaExceeded
-from app.db.models import CompanyRole
+from app.db.models import CompanyRole, ProjectStatus
 from app.schemas.chat import ActiveRunOut, MessageOut, SendMessageIn, SendMessageOut
 from app.schemas.common import OkResponse
 from app.schemas.workspace import (
@@ -98,10 +98,14 @@ async def list_projects(
     company_id: UUID,
     access: CompanyAccessDep,
     projects: ProjectServiceDep,
-    include_archived: bool = Query(default=False),
+    status_filter: ProjectStatus = Query(default=ProjectStatus.active, alias="status"),
 ) -> list[ProjectSummaryOut]:
-    """Проекты компании со сводкой активности."""
-    rows = await projects.list_for_company(company_id, include_archived=include_archived)
+    """Проекты компании со сводкой активности.
+
+    По умолчанию — активные. Архив запрашивается явно (`status=archived`)
+    и показывается отдельным списком.
+    """
+    rows = await projects.list_for_company(company_id, status=status_filter)
     return [
         ProjectSummaryOut(
             project=ProjectOut.model_validate(row["project"]),

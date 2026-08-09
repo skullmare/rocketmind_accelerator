@@ -31,6 +31,7 @@ import type {
   PersonalBalance,
   Project,
   ProjectCreated,
+  ProjectStatus,
   ProjectSummary,
   ReusableFile,
   Run,
@@ -252,10 +253,9 @@ export const api = {
   },
 
   projects: {
-    list: (companyId: string, includeArchived = false) =>
-      request<ProjectSummary[]>(
-        `/companies/${companyId}/projects?include_archived=${includeArchived}`,
-      ),
+    /** Проекты компании: активные или архивные — двумя разными списками. */
+    list: (companyId: string, status: ProjectStatus = "active") =>
+      request<ProjectSummary[]>(`/companies/${companyId}/projects?status=${status}`),
     create: (
       companyId: string,
       payload: { name: string; description?: string; goal?: string; first_message?: string },
