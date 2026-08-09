@@ -26,7 +26,7 @@ from app.ai.providers.catalog import (
     is_agent_capable,
     parse_catalog_model,
 )
-from app.billing.pricing import TokenPrices, rub_to_usd, usd_to_rub
+from app.billing.pricing import TokenPrices, to_money
 from app.billing.usage import UsageService
 from app.billing.yookassa import extract_payment_id, parse_payment
 from app.core.errors import ValidationError
@@ -37,16 +37,16 @@ from app.schemas.billing import TopUpIn
 
 def test_cost_is_counted_per_million_tokens() -> None:
     prices = TokenPrices(input_per_1m=3.0, output_per_1m=15.0)
-    assert prices.cost_usd(1_000_000, 100_000) == pytest.approx(3.0 + 1.5)
+    assert prices.cost_rub(1_000_000, 100_000) == pytest.approx(3.0 + 1.5)
 
 
 def test_cost_of_free_model_is_zero() -> None:
-    assert TokenPrices(0.0, 0.0).cost_usd(500_000, 500_000) == 0.0
+    assert TokenPrices(0.0, 0.0).cost_rub(500_000, 500_000) == 0.0
 
 
-def test_cost_converts_to_rubles_by_configured_rate() -> None:
-    """Курс задаётся настройкой: одна и та же работа стоит одинаково весь день."""
-    assert usd_to_rub(0.5, rate=100.0) == Decimal("50.0000")
+def test_calculated_cost_becomes_money_without_conversion() -> None:
+    """Цены RouterAI рублёвые, поэтому пересчёта по курсу быть не должно."""
+    assert to_money(50.0) == Decimal("50.0000")
 
 
 def test_tiny_call_is_not_rounded_away() -> None:
@@ -55,26 +55,17 @@ def test_tiny_call_is_not_rounded_away() -> None:
     Регрессия-предохранитель: округление до копеек обнулило бы стоимость
     коротких служебных вызовов, и работа стала бы частично бесплатной.
     """
-    amount = usd_to_rub(0.000_02, rate=100.0)
+    amount = to_money(0.002)
     assert amount > Decimal("0")
     assert amount == Decimal("0.0020")
 
 
 def test_zero_or_negative_cost_gives_zero_rubles() -> None:
-    assert usd_to_rub(0.0, rate=100.0) == Decimal("0")
-    assert usd_to_rub(-1.0, rate=100.0) == Decimal("0")
+    assert to_money(0.0) == Decimal("0")
+    assert to_money(-1.0) == Decimal("0")
 
 
-def test_balance_converts_back_to_budget_in_usd() -> None:
-    """Бюджет хода выражен в долларах, а баланс — в рублях."""
-    assert rub_to_usd(Decimal("1000"), rate=100.0) == pytest.approx(10.0)
-
-
-def test_unset_rate_does_not_produce_infinite_budget() -> None:
-    assert rub_to_usd(Decimal("1000"), rate=0.0) == 0.0
-
-
-# --- Каталог моделей OpenRouter ---------------------------------------------
+# --- Каталог моделей RouterAI -----------------------------------------------
 
 
 def _catalog_entry(**overrides: object) -> dict:
@@ -83,10 +74,10 @@ def _catalog_entry(**overrides: object) -> dict:
         "name": "GPT-4.1 mini",
         "description": "Быстрая модель",
         "context_length": 128_000,
-        "pricing": {"prompt": "0.0000004", "completion": "0.0000016"},
+        # RouterAI отдаёт цену числом, в рублях за один токен.
+        "pricing": {"prompt": 4.273e-05, "completion": 0.00017091},
         "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
         "supported_parameters": ["tools", "response_format", "temperature"],
-        "top_provider": {"max_completion_tokens": 16_384},
     }
     entry.update(overrides)
     return entry
@@ -117,16 +108,40 @@ def test_text_model_with_tools_is_offered() -> None:
 
 
 def test_catalog_prices_are_converted_to_price_per_million() -> None:
-    """OpenRouter публикует цену за один токен, система хранит за 1M."""
+    """RouterAI публикует цену за один токен, система хранит за 1M."""
     model = parse_catalog_model(_catalog_entry())
-    assert model.input_price_per_1m == pytest.approx(0.4)
-    assert model.output_price_per_1m == pytest.approx(1.6)
+    assert model.input_price_per_1m == pytest.approx(42.73)
+    assert model.output_price_per_1m == pytest.approx(170.91)
+
+
+def test_catalog_prices_are_read_from_string_form_too() -> None:
+    """Строковая запись прайса тоже разбирается — формат её допускает."""
+    model = parse_catalog_model(
+        _catalog_entry(pricing={"prompt": "0.00004273", "completion": "0.00017091"})
+    )
+    assert model.input_price_per_1m == pytest.approx(42.73)
+    assert model.output_price_per_1m == pytest.approx(170.91)
 
 
 def test_catalog_model_without_price_is_free() -> None:
     model = parse_catalog_model(_catalog_entry(pricing={}))
     assert model.input_price_per_1m == 0.0
     assert model.output_price_per_1m == 0.0
+
+
+def test_max_output_tokens_is_derived_from_context() -> None:
+    """RouterAI не публикует потолок ответа — он выводится из контекста.
+
+    У модели с крошечным контекстом просить 8k токенов ответа нельзя:
+    вызов упал бы ошибкой провайдера ещё до генерации.
+    """
+    assert parse_catalog_model(_catalog_entry()).max_output_tokens == 8_192
+    assert parse_catalog_model(_catalog_entry(context_length=4_096)).max_output_tokens == 4_096
+
+
+def test_model_without_context_length_gets_a_default() -> None:
+    model = parse_catalog_model(_catalog_entry(context_length=0))
+    assert model.context_window == 128_000
 
 
 def test_catalog_is_filtered_and_sorted_by_name() -> None:
@@ -230,7 +245,7 @@ async def test_every_llm_call_is_reported_to_billing() -> None:
     sink = _RecordingSink()
     result = CompletionResult(
         content="ответ",
-        usage=Usage(input_tokens=1_000, output_tokens=500, cost_usd=0.01),
+        usage=Usage(input_tokens=1_000, output_tokens=500, cost_rub=0.01),
         model="openai/gpt-4.1-mini",
     )
     gateway = LLMGateway(_StubProvider(result), usage_sink=sink)
@@ -243,7 +258,7 @@ async def test_every_llm_call_is_reported_to_billing() -> None:
     await gateway.complete(_request(), binding, agent_key="market_analyst")
 
     assert len(sink.llm_calls) == 2
-    assert sink.llm_calls[0]["cost_usd"] == pytest.approx(0.01)
+    assert sink.llm_calls[0]["cost_rub"] == pytest.approx(0.01)
     assert sink.llm_calls[1]["agent_key"] == "market_analyst"
 
 
@@ -251,12 +266,12 @@ async def test_provider_cost_wins_over_price_list() -> None:
     """Фактическая стоимость от провайдера точнее расчёта по прайсу.
 
     Прайс не знает про кэширование промпта, поэтому расчётом мы бы выставили
-    счёт, расходящийся со счётом OpenRouter.
+    счёт, расходящийся со счётом RouterAI.
     """
     sink = _RecordingSink()
     result = CompletionResult(
         content="ответ",
-        usage=Usage(input_tokens=1_000_000, output_tokens=0, cost_usd=0.05),
+        usage=Usage(input_tokens=1_000_000, output_tokens=0, cost_rub=0.05),
         model="openai/gpt-4.1-mini",
     )
     gateway = LLMGateway(_StubProvider(result), usage_sink=sink)
@@ -267,7 +282,7 @@ async def test_provider_cost_wins_over_price_list() -> None:
 
     await gateway.complete(_request(), binding)
 
-    assert sink.llm_calls[0]["cost_usd"] == pytest.approx(0.05)
+    assert sink.llm_calls[0]["cost_rub"] == pytest.approx(0.05)
 
 
 async def test_paid_tool_call_is_billed_too() -> None:
@@ -277,10 +292,10 @@ async def test_paid_tool_call_is_billed_too() -> None:
         _StubProvider(CompletionResult(content="", usage=Usage())), usage_sink=sink
     )
 
-    await gateway.record_tool_cost(tool_key="web_search", cost_usd=0.005, agent_key="alex")
+    await gateway.record_tool_cost(tool_key="web_search", cost_rub=0.005, agent_key="alex")
 
-    assert sink.tool_calls == [{"tool_key": "web_search", "cost_usd": 0.005, "agent_key": "alex"}]
-    assert gateway.usage.cost_usd == pytest.approx(0.005)
+    assert sink.tool_calls == [{"tool_key": "web_search", "cost_rub": 0.005, "agent_key": "alex"}]
+    assert gateway.usage.cost_rub == pytest.approx(0.005)
 
 
 async def test_free_tool_call_is_not_billed() -> None:
@@ -290,7 +305,7 @@ async def test_free_tool_call_is_not_billed() -> None:
         _StubProvider(CompletionResult(content="", usage=Usage())), usage_sink=sink
     )
 
-    await gateway.record_tool_cost(tool_key="knowledge_search", cost_usd=0.0)
+    await gateway.record_tool_cost(tool_key="knowledge_search", cost_rub=0.0)
 
     assert sink.tool_calls == []
 
@@ -332,7 +347,6 @@ async def test_breakdown_returns_rows_it_has_read() -> None:
 
     row = SimpleNamespace(
         key="market_analyst",
-        cost_usd=Decimal("0.02"),
         cost_rub=Decimal("2.0"),
         input_tokens=1_000,
         output_tokens=500,

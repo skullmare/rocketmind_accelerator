@@ -139,9 +139,9 @@ function AssistantMessage({
               {message.meta.agents_used.length > 1 ? "ов" : ""}
             </Badge>
           ) : null}
-          {message.meta.cost_usd ? (
+          {message.meta.cost_rub ? (
             <span className="font-caption text-12 text-muted-foreground">
-              {formatCost(message.meta.cost_usd)}
+              {formatCost(message.meta.cost_rub)}
             </span>
           ) : null}
         </div>

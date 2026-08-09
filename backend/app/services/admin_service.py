@@ -218,7 +218,7 @@ class ToolAdminService:
 class ModelAdminService:
     """Модели, подключённые к платформе.
 
-    Модели не заводятся вручную: их список и цены публикует OpenRouter.
+    Модели не заводятся вручную: их список и цены публикует RouterAI.
     Администратор выбирает модель из каталога, а её характеристики приезжают
     вместе с ней — так прайс в системе не расходится с прайсом провайдера.
     """
@@ -244,20 +244,20 @@ class ModelAdminService:
         return set(rows.scalars())
 
     async def import_from_catalog(self, catalog_model: CatalogModel) -> AIModel:
-        """Подключает модель из каталога OpenRouter.
+        """Подключает модель из каталога RouterAI.
 
         Повторный импорт не создаёт дубль, а обновляет цены и лимиты: это же
         действие используется для синхронизации прайса.
         """
         existing = await self._session.execute(
             select(AIModel).where(
-                AIModel.provider == "openrouter", AIModel.model_key == catalog_model.model_key
+                AIModel.provider == "routerai", AIModel.model_key == catalog_model.model_key
             )
         )
         model = existing.scalar_one_or_none()
 
         if model is None:
-            model = AIModel(provider="openrouter", model_key=catalog_model.model_key)
+            model = AIModel(provider="routerai", model_key=catalog_model.model_key)
             self._session.add(model)
 
         model.display_name = catalog_model.display_name

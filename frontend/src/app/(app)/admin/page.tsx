@@ -42,7 +42,7 @@ export default function AdminOverviewPage() {
         { label: "Компании", value: String(stats.data.companies) },
         { label: "Проекты", value: String(stats.data.projects) },
         { label: "Ходов за 30 дней", value: String(stats.data.runs_last_30d) },
-        { label: "Расход за 30 дней", value: formatCost(stats.data.cost_last_30d_usd) },
+        { label: "Расход за 30 дней", value: formatCost(stats.data.cost_last_30d_rub) },
         { label: "Активных агентов", value: String(stats.data.active_agents) },
         { label: "Активных инструментов", value: String(stats.data.active_tools) },
       ]

@@ -299,7 +299,7 @@ class AgentRuntime:
         # стоимость учитывается наравне с вызовами модели и списывается
         # с баланса компании.
         await self._gateway.record_tool_cost(
-            tool_key=call.name, cost_usd=result.cost_usd, agent_key=definition.key
+            tool_key=call.name, cost_rub=result.cost_rub, agent_key=definition.key
         )
         return self._tool_message(call, result.content[:MAX_TOOL_RESULT_CHARS])
 

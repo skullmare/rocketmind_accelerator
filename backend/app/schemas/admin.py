@@ -17,7 +17,7 @@ from app.schemas.common import APIModel
 
 
 class AIModelImportIn(BaseModel):
-    """Подключение модели из каталога OpenRouter.
+    """Подключение модели из каталога RouterAI.
 
     Ничего, кроме идентификатора, вводить не нужно: название, цены, размер
     контекста и поддержку инструментов система читает из каталога провайдера.
@@ -29,7 +29,7 @@ class AIModelImportIn(BaseModel):
 
 
 class CatalogModelOut(BaseModel):
-    """Модель каталога OpenRouter, пригодная для агентов."""
+    """Модель каталога RouterAI, пригодная для агентов."""
 
     model_key: str
     display_name: str
@@ -98,7 +98,7 @@ class ToolIn(BaseModel):
     is_active: bool = True
     timeout_seconds: int = Field(default=60, ge=1, le=600)
     max_calls_per_run: int = Field(default=10, ge=1, le=100)
-    cost_per_call_usd: float = Field(default=0.0, ge=0)
+    cost_per_call_rub: float = Field(default=0.0, ge=0)
 
 
 class ToolUpdateIn(BaseModel):
@@ -108,7 +108,7 @@ class ToolUpdateIn(BaseModel):
     is_active: bool | None = None
     timeout_seconds: int | None = Field(default=None, ge=1, le=600)
     max_calls_per_run: int | None = Field(default=None, ge=1, le=100)
-    cost_per_call_usd: float | None = Field(default=None, ge=0)
+    cost_per_call_rub: float | None = Field(default=None, ge=0)
 
 
 class ToolOut(APIModel):
@@ -121,7 +121,7 @@ class ToolOut(APIModel):
     is_active: bool
     timeout_seconds: int
     max_calls_per_run: int
-    cost_per_call_usd: float
+    cost_per_call_rub: float
 
 
 # --- Агенты -----------------------------------------------------------------
@@ -452,6 +452,6 @@ class PlatformStatsOut(BaseModel):
     companies: int
     projects: int
     runs_last_30d: int
-    cost_last_30d_usd: float
+    cost_last_30d_rub: float
     active_agents: int
     active_tools: int

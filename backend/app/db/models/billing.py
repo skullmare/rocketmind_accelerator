@@ -10,8 +10,8 @@
 
 Деньги хранятся в `Numeric`, а не в `float`: баланс складывается из тысяч
 мелких списаний, и накопленная ошибка двоичной арифметики здесь недопустима.
-Стоимость в USD остаётся `float` — это аналитическая величина, приходящая от
-провайдера, а не сумма, которая двигается по счёту.
+Цены моделей остаются `float` — это аналитические величины из прайс-листа
+провайдера, а не суммы, которые двигаются по счёту.
 """
 
 from __future__ import annotations
@@ -162,7 +162,7 @@ class Payment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 class UsageRecord(UUIDPrimaryKeyMixin, Base):
     """Атомарная запись потребления: один вызов модели, эмбеддинг или инструмент.
 
-    Цены модели сохраняются вместе с записью: прайс OpenRouter меняется, а
+    Цены модели сохраняются вместе с записью: прайс RouterAI меняется, а
     выставленный счёт меняться не должен — иначе история расходов «поплывёт»
     при следующей синхронизации каталога.
     """
@@ -179,7 +179,7 @@ class UsageRecord(UUIDPrimaryKeyMixin, Base):
         PGUUID(as_uuid=True), ForeignKey("projects.id", ondelete="SET NULL"), index=True
     )
     kind: Mapped[str] = mapped_column(String(32), default=UsageKind.llm, nullable=False)
-    #: Идентификатор модели OpenRouter или ключ инструмента.
+    #: Идентификатор модели RouterAI или ключ инструмента.
     resource_key: Mapped[str] = mapped_column(String(200), nullable=False)
     agent_key: Mapped[str | None] = mapped_column(String(64))
 
@@ -187,12 +187,10 @@ class UsageRecord(UUIDPrimaryKeyMixin, Base):
     output_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     units: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
 
-    #: Цены за 1M токенов на момент вызова (USD).
+    #: Цены за 1M токенов на момент вызова (рубли).
     input_price_per_1m: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     output_price_per_1m: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
-    cost_usd: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
-    #: Курс, по которому стоимость переведена в рубли.
-    usd_rub_rate: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    #: Списанная за вызов сумма — единственная денежная величина записи.
     cost_rub: Mapped[Decimal] = mapped_column(MONEY, default=Decimal("0"), nullable=False)
 
     created_at: Mapped[datetime] = mapped_column(

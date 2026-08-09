@@ -131,14 +131,14 @@ class TurnRunner:
         provider = create_llm_provider(self._settings)
         started = time.monotonic()
         budget = RunBudget.from_settings(
-            self._settings, max_cost_usd=float(run.budget.get("max_cost_usd") or 0) or None
+            self._settings, max_cost_rub=float(run.budget.get("max_cost_rub") or 0) or None
         )
         run.budget = budget.snapshot()
 
         gateway = LLMGateway(
             provider,
-            breaker=CircuitBreaker(self._redis, "openrouter"),
-            max_cost_usd=budget.max_cost_usd,
+            breaker=CircuitBreaker(self._redis, "routerai"),
+            max_cost_rub=budget.max_cost_rub,
             # Каждый вызов модели списывается с баланса компании сразу —
             # см. `BillingUsageRecorder`.
             usage_sink=BillingUsageRecorder(
@@ -341,13 +341,13 @@ class TurnRunner:
         assistant_message.artifacts = result.artifacts
         assistant_message.meta = {
             "agents_used": result.agents_used,
-            "cost_usd": round(gateway.usage.cost_usd, 6),
+            "cost_rub": round(gateway.usage.cost_rub, 6),
             "iterations": result.iterations,
         }
 
         run.status = RunStatus.completed
         run.finished_at = datetime.now(UTC)
-        run.cost_usd = round(gateway.usage.cost_usd, 6)
+        run.cost_rub = round(gateway.usage.cost_rub, 6)
         run.input_tokens = gateway.usage.input_tokens
         run.output_tokens = gateway.usage.output_tokens
         run.result = {"content": result.content, "artifacts": result.artifacts}
@@ -359,7 +359,7 @@ class TurnRunner:
             {
                 "message_id": str(assistant_message.id),
                 "artifacts": result.artifacts,
-                "cost_usd": round(gateway.usage.cost_usd, 4),
+                "cost_rub": round(gateway.usage.cost_rub, 4),
                 "agents_used": result.agents_used,
                 "duration_seconds": duration,
             },
@@ -370,7 +370,7 @@ class TurnRunner:
                 "run_id": str(run.id),
                 "status": RunStatus.completed.value,
                 "duration_seconds": duration,
-                "cost_usd": round(gateway.usage.cost_usd, 4),
+                "cost_rub": round(gateway.usage.cost_rub, 4),
             },
         )
         await self._post_turn_maintenance(entities, gateway)
@@ -479,6 +479,6 @@ class TurnRunner:
         сохраняется только сводка для карточки хода — в том числе при отмене
         и ошибке, когда `_finalize_success` не отрабатывал.
         """
-        run.cost_usd = round(gateway.usage.cost_usd, 6)
+        run.cost_rub = round(gateway.usage.cost_rub, 6)
         run.input_tokens = gateway.usage.input_tokens
         run.output_tokens = gateway.usage.output_tokens

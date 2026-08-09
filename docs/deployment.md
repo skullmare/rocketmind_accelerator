@@ -26,7 +26,7 @@ Linux · Docker Compose · PostgreSQL 16 + pgvector · Redis 7 · nginx
 ```bash
 git clone <repo> && cd rocketmind_accelerator
 make setup            # создаст .env из .env.development.example
-# заполните OPENROUTER_API_KEY — это единственное обязательное поле
+# заполните ROUTERAI_API_KEY — это единственное обязательное поле
 make up               # соберёт и поднимет всё окружение
 ```
 
@@ -91,9 +91,9 @@ Compose читает `.env` при обычном запуске и `.env.produc
 | `SECRET_ENCRYPTION_KEY` | Шифрование секретов интеграций (Fernet) |
 | `DATABASE_URL` | `postgresql+asyncpg://…` |
 | `REDIS_URL` | `redis://redis:6379/0` |
-| `OPENROUTER_API_KEY` | Языковые модели, эмбеддинги и веб-поиск — единственный ключ AI |
+| `ROUTERAI_API_KEY` | Языковые модели, эмбеддинги и веб-поиск — единственный ключ AI. Создаётся на <https://routerai.ru/settings/keys> |
 | `S3_*` | Хранилище: локальный MinIO в разработке, Timeweb в production |
-| `WEB_SEARCH_MODEL` | Модель веб-поиска (`perplexity/sonar` через OpenRouter) |
+| `WEB_SEARCH_MODEL` | Модель веб-поиска (`perplexity/sonar` через RouterAI) |
 | `NEXT_PUBLIC_API_URL` | Адрес API для браузера (вшивается при сборке) |
 | `CORS_ORIGINS` | `["*"]` или список доменов через запятую |
 
@@ -101,7 +101,7 @@ Compose читает `.env` при обычном запуске и `.env.produc
 
 | Переменная | По умолчанию | Назначение |
 |---|---|---|
-| `USD_RUB_RATE` | `100` | Курс перевода стоимости моделей в рубли баланса. Настройка, а не котировка: плавающий курс сделал бы цену одной и той же работы разной в течение дня |
+| `RUN_MAX_COST_RUB` | `500` | Потолок стоимости одного хода Alex в рублях. Курса валют в системе нет: RouterAI публикует прайс сразу в рублях |
 | `YOOKASSA_SHOP_ID` | — | Идентификатор магазина ЮKassa |
 | `YOOKASSA_SECRET_KEY` | — | Секретный ключ магазина |
 | `YOOKASSA_RETURN_URL` | `<frontend>/billing` | Куда вернуть пользователя после оплаты |
@@ -301,13 +301,13 @@ docker compose exec api alembic downgrade -1
 |---|---|---|
 | Ход висит в `queued` | Воркер не запущен | `docker compose ps worker`, `logs worker` |
 | Нет событий в чате | Буферизация SSE на прокси | Проверить `proxy_buffering off` |
-| `502` на запросах к модели | Нет `OPENROUTER_API_KEY` или открыт circuit breaker | Проверить ключ и логи `circuit_breaker_opened` |
+| `502` на запросах к модели | Нет `ROUTERAI_API_KEY` или открыт circuit breaker | Проверить ключ и логи `circuit_breaker_opened` |
 | Не приходят коды входа | `EMAIL_BACKEND=console` | Переключить на `smtp` и задать `SMTP_*` |
 | Документы не индексируются | Воркер не работает или неподдерживаемый формат | Статус документа в админ-панели, `logs worker` |
 | Ошибка pgvector при миграции | Расширение недоступно | Использовать образ `pgvector/pgvector:pg16` |
 | 401 сразу после входа | `COOKIE_SECURE=true` без HTTPS | Выключить в разработке |
 | CORS-ошибки в браузере | Неверный `CORS_ORIGINS` | Указать точный origin фронтенда или `["*"]` |
-| Расходы не сходятся с OpenRouter | Старые запуски считались по прайс-листу | Новые ходы берут фактическую стоимость из ответа провайдера |
+| Расходы не сходятся со счётом RouterAI | Стоимость считается по прайс-листу каталога, провайдер её в ответе не возвращает | Обновить цены в `/admin/models`; сверить расход в кабинете RouterAI |
 | Файл не скачивается локально | Не задан `S3_PUBLIC_ENDPOINT_URL` | Должен быть `http://localhost:9000` |
 | `NoSuchBucket` при загрузке | Бакет не создан | `docker compose up minio-init` |
 | `ENOMEM: not enough memory, scandir` во frontend | Контейнеру не хватило памяти на обход дерева маршрутов | Дать Docker больше памяти (нужно ~4 ГБ на всё окружение); проверить, что `WATCHPACK_POLLING=false`, и при необходимости снизить `FRONTEND_NODE_OPTIONS` |
@@ -325,7 +325,7 @@ docker compose exec api alembic downgrade -1
 - [ ] Порты PostgreSQL и Redis не опубликованы наружу
 - [ ] Настроены ежедневные бэкапы и проверено восстановление
 - [ ] Включено версионирование S3-бакета, публичный доступ закрыт
-- [ ] Проверены `RUN_MAX_COST_USD` и `USD_RUB_RATE`
+- [ ] Проверен `RUN_MAX_COST_RUB`
 - [ ] Заданы реквизиты ЮKassa, в её кабинете указан адрес уведомлений, и тестовый платёж дошёл до баланса
 - [ ] Настроены оповещения мониторинга
 - [ ] `BOOTSTRAP_ADMIN_EMAIL` указывает на реальный адрес администратора

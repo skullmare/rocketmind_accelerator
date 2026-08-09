@@ -127,7 +127,7 @@ def decode_token(settings: Settings, token: str, *, expected: TokenType) -> Toke
 class SecretBox:
     """Симметричное шифрование секретов интеграций перед записью в БД.
 
-    Ключи внешних сервисов (OpenRouter, Perplexity, S3), которые администратор
+    Ключи внешних сервисов (RouterAI, Perplexity, S3), которые администратор
     вводит через админ-панель, не должны лежать в БД открытым текстом.
     """
 

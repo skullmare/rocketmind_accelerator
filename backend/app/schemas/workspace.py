@@ -125,4 +125,4 @@ class ProjectStatsOut(BaseModel):
 
     messages: int
     runs: int
-    cost_usd: float
+    cost_rub: float

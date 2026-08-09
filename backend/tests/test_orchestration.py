@@ -103,7 +103,7 @@ def make_budget(**overrides: object) -> RunBudget:
         "max_parallel": 2,
         "max_tool_iterations": 4,
         "max_depth": 2,
-        "max_cost_usd": 1.0,
+        "max_cost_rub": 1.0,
         "timeout_seconds": 60,
         "agent_timeout_seconds": 30,
     }
@@ -123,7 +123,7 @@ def test_step_limit_stops_run() -> None:
 
 def test_cost_limit_stops_run() -> None:
     """Исчерпание бюджета прерывает запуск."""
-    budget = make_budget(max_cost_usd=0.5)
+    budget = make_budget(max_cost_rub=0.5)
     budget.register_cost(0.2)
     with pytest.raises(BudgetExceeded) as error:
         budget.register_cost(0.4)
@@ -142,8 +142,8 @@ def test_depth_limit_prevents_infinite_nesting() -> None:
 
 def test_warning_fires_before_limit() -> None:
     """Пользователь предупреждается заранее, а не по факту остановки."""
-    budget = make_budget(max_cost_usd=1.0)
-    budget.cost_usd = 0.85
+    budget = make_budget(max_cost_rub=1.0)
+    budget.cost_rub = 0.85
     assert budget.should_warn() == "cost"
     assert budget.cost_used_percent == 85
 
@@ -152,4 +152,4 @@ def test_snapshot_freezes_limits() -> None:
     """Снимок бюджета фиксирует лимиты на момент старта."""
     snapshot = make_budget().snapshot()
     assert snapshot["max_steps"] == 3
-    assert snapshot["max_cost_usd"] == 1.0
+    assert snapshot["max_cost_rub"] == 1.0

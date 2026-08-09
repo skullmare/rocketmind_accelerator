@@ -6,8 +6,8 @@
 деньги — по второй.
 
 Проверка «можно ли начинать ход» тоже здесь: она смотрит на баланс и
-превращает его в бюджет запуска в долларах, потому что цены моделей и
-предохранители запуска выражены в долларах.
+превращает его в бюджет запуска. Пересчёта валют нет — цены моделей,
+предохранители запуска и баланс выражены в одной валюте, рублях.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.billing.balance import BalanceService
-from app.billing.pricing import TokenPrices, rub_to_usd, usd_to_rub
+from app.billing.pricing import TokenPrices, to_money
 from app.core.config import Settings
 from app.core.errors import QuotaExceeded
 from app.core.logging import get_logger
@@ -60,7 +60,6 @@ class UsageSummary:
     calls: int
     input_tokens: int
     output_tokens: int
-    cost_usd: float
     cost_rub: Decimal
     runs: int
     messages: int
@@ -77,7 +76,7 @@ class UsageService:
     # --- Контроль перед запуском -------------------------------------------
 
     async def assert_can_start_run(self, company_id: UUID) -> float:
-        """Проверяет баланс перед ходом и возвращает бюджет этого хода в USD.
+        """Проверяет баланс перед ходом и возвращает бюджет этого хода в рублях.
 
         Бюджет хода — минимум из предохранителя настроек и того, что реально
         осталось на балансе: ход не может потратить больше, чем есть денег.
@@ -101,8 +100,7 @@ class UsageService:
                 details={"limit": self._settings.run_max_parallel},
             )
 
-        available_usd = rub_to_usd(snapshot.amount_rub, self._settings.usd_rub_rate)
-        return min(self._settings.run_max_cost_usd, available_usd)
+        return min(self._settings.run_max_cost_rub, float(snapshot.amount_rub))
 
     # --- Фиксация потребления ----------------------------------------------
 
@@ -116,7 +114,7 @@ class UsageService:
         prices: TokenPrices,
         input_tokens: int,
         output_tokens: int,
-        cost_usd: float,
+        cost_rub: float,
         agent_key: str | None = None,
     ) -> UsageRecord:
         """Записывает вызов модели и списывает его стоимость с баланса."""
@@ -130,7 +128,7 @@ class UsageService:
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             prices=prices,
-            cost_usd=cost_usd,
+            cost_rub=cost_rub,
             description=f"Вызов модели {model_key}",
         )
 
@@ -141,7 +139,7 @@ class UsageService:
         run_id: UUID | None,
         project_id: UUID | None,
         tool_key: str,
-        cost_usd: float,
+        cost_rub: float,
         agent_key: str | None = None,
     ) -> UsageRecord:
         """Записывает платный вызов инструмента."""
@@ -155,7 +153,7 @@ class UsageService:
             input_tokens=0,
             output_tokens=0,
             prices=TokenPrices(0.0, 0.0),
-            cost_usd=cost_usd,
+            cost_rub=cost_rub,
             description=f"Вызов инструмента {tool_key}",
         )
 
@@ -171,11 +169,10 @@ class UsageService:
         input_tokens: int,
         output_tokens: int,
         prices: TokenPrices,
-        cost_usd: float,
+        cost_rub: float,
         description: str,
     ) -> UsageRecord:
-        rate = self._settings.usd_rub_rate
-        cost_rub = usd_to_rub(cost_usd, rate)
+        amount = to_money(cost_rub)
 
         record = UsageRecord(
             company_id=company_id,
@@ -188,9 +185,7 @@ class UsageService:
             output_tokens=output_tokens,
             input_price_per_1m=prices.input_per_1m,
             output_price_per_1m=prices.output_per_1m,
-            cost_usd=round(cost_usd, 8),
-            usd_rub_rate=rate,
-            cost_rub=cost_rub,
+            cost_rub=amount,
             created_at=datetime.now(UTC),
         )
         self._session.add(record)
@@ -198,7 +193,7 @@ class UsageService:
 
         await self._balance.charge(
             company_id,
-            cost_rub,
+            amount,
             description=description,
             run_id=run_id,
             usage_record_id=record.id,
@@ -243,7 +238,6 @@ class UsageService:
                     func.count(UsageRecord.id),
                     func.coalesce(func.sum(UsageRecord.input_tokens), 0),
                     func.coalesce(func.sum(UsageRecord.output_tokens), 0),
-                    func.coalesce(func.sum(UsageRecord.cost_usd), 0.0),
                     func.coalesce(func.sum(UsageRecord.cost_rub), 0),
                 ).where(UsageRecord.company_id == company_id, UsageRecord.created_at >= since)
             )
@@ -261,8 +255,7 @@ class UsageService:
             calls=int(row[0] or 0),
             input_tokens=int(row[1] or 0),
             output_tokens=int(row[2] or 0),
-            cost_usd=round(float(row[3] or 0.0), 6),
-            cost_rub=Decimal(str(row[4] or 0)),
+            cost_rub=Decimal(str(row[3] or 0)),
             runs=int(runs or 0),
             messages=int(messages or 0),
         )
@@ -293,7 +286,6 @@ class UsageService:
         rows = await self._session.execute(
             select(
                 column.label("key"),
-                func.sum(UsageRecord.cost_usd).label("cost_usd"),
                 func.sum(UsageRecord.cost_rub).label("cost_rub"),
                 func.sum(UsageRecord.input_tokens).label("input_tokens"),
                 func.sum(UsageRecord.output_tokens).label("output_tokens"),
@@ -312,7 +304,6 @@ class UsageService:
             {
                 "key": row.key,
                 "label": names.get(row.key, row.key),
-                "cost_usd": round(float(row.cost_usd or 0), 6),
                 "cost_rub": float(row.cost_rub or 0),
                 "input_tokens": int(row.input_tokens or 0),
                 "output_tokens": int(row.output_tokens or 0),

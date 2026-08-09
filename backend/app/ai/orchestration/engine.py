@@ -116,7 +116,7 @@ class TurnResult:
     content: str
     artifacts: list[dict[str, Any]] = field(default_factory=list)
     agents_used: list[str] = field(default_factory=list)
-    cost_usd: float = 0.0
+    cost_rub: float = 0.0
     iterations: int = 0
 
 
@@ -261,7 +261,7 @@ class ConversationEngine:
             or "Не удалось сформировать ответ. Попробуйте переформулировать запрос.",
             artifacts=self._artifacts,
             agents_used=self._agents_used,
-            cost_usd=self._gateway.usage.cost_usd,
+            cost_rub=self._gateway.usage.cost_rub,
             iterations=iterations,
         )
 
@@ -505,12 +505,12 @@ class ConversationEngine:
                 await self._emit_tool_finished(call, "timeout", "Превышено время ожидания", started)
             return "Инструмент не ответил вовремя."
 
-        if result.cost_usd:
-            self._budget.register_cost(result.cost_usd)
+        if result.cost_rub:
+            self._budget.register_cost(result.cost_rub)
             # Инструмент обратился к провайдеру сам — стоимость учитывается
             # и списывается с баланса компании так же, как вызов модели.
             await self._gateway.record_tool_cost(
-                tool_key=call.name, cost_usd=result.cost_usd, agent_key="alex"
+                tool_key=call.name, cost_rub=result.cost_rub, agent_key="alex"
             )
 
         if emit_tool_events:
@@ -600,7 +600,7 @@ class ConversationEngine:
             )
 
             started = time.monotonic()
-            cost_before = self._gateway.usage.cost_usd
+            cost_before = self._gateway.usage.cost_rub
             objective = request.objective
             if request.context_hint:
                 objective = f"{objective}\n\nКОНТЕКСТ ОТ ALEX:\n{request.context_hint}"
@@ -639,7 +639,7 @@ class ConversationEngine:
                     success=False,
                 )
 
-            spent = self._gateway.usage.cost_usd - cost_before
+            spent = self._gateway.usage.cost_rub - cost_before
             self._budget.register_cost(spent)
             self._run_memory.add(outcome)
             if definition.key not in self._agents_used:
@@ -652,7 +652,7 @@ class ConversationEngine:
                 "highlights": outcome.highlights,
                 "data": outcome.data,
             }
-            step.cost_usd = round(spent, 6)
+            step.cost_rub = round(spent, 6)
             step.finished_at = datetime.now(UTC)
             await self._session.flush()
 

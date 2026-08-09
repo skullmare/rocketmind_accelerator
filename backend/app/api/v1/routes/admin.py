@@ -16,7 +16,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, status
 from sqlalchemy import func, select
 
-from app.ai.providers.catalog import OpenRouterCatalog
+from app.ai.providers.catalog import RouterAICatalog
 from app.api.deps import (
     AdminUser,
     AgentAvatarDep,
@@ -382,15 +382,15 @@ async def delete_tool(
 # --- Модели -----------------------------------------------------------------
 
 
-def get_model_catalog(settings: SettingsDep, redis: RedisDep) -> OpenRouterCatalog:
-    return OpenRouterCatalog(
-        api_key=settings.openrouter_api_key,
-        base_url=settings.openrouter_base_url,
+def get_model_catalog(settings: SettingsDep, redis: RedisDep) -> RouterAICatalog:
+    return RouterAICatalog(
+        api_key=settings.routerai_api_key,
+        base_url=settings.routerai_base_url,
         redis=redis,
     )
 
 
-CatalogDep = Annotated[OpenRouterCatalog, Depends(get_model_catalog)]
+CatalogDep = Annotated[RouterAICatalog, Depends(get_model_catalog)]
 
 
 @router.get("/models", response_model=list[AIModelOut])
@@ -407,7 +407,7 @@ async def model_catalog(
     query: str | None = Query(default=None, max_length=120),
     refresh: bool = Query(default=False),
 ) -> list[CatalogModelOut]:
-    """Каталог моделей OpenRouter, пригодных для агентов.
+    """Каталог моделей RouterAI, пригодных для агентов.
 
     В списке только модели с текстовым входом-выходом и поддержкой вызова
     инструментов: на остальных агент работать не сможет.
@@ -431,11 +431,11 @@ async def import_model(
     catalog: CatalogDep,
     audit: AuditDep,
 ) -> AIModelOut:
-    """Подключает модель из каталога OpenRouter вместе с её ценами."""
+    """Подключает модель из каталога RouterAI вместе с её ценами."""
     catalog_model = await catalog.find(payload.model_key)
     if catalog_model is None:
         raise ValidationError(
-            "Модель не найдена в каталоге OpenRouter или не подходит для агентов",
+            "Модель не найдена в каталоге RouterAI или не подходит для агентов",
             details={"model_key": payload.model_key},
         )
 
@@ -935,7 +935,7 @@ async def platform_stats(admin: AuditViewer, session: DBDep) -> PlatformStatsOut
         return int(await session.scalar(select(func.count(model.id)).where(*conditions)) or 0)
 
     cost = await session.scalar(
-        select(func.coalesce(func.sum(UsageRecord.cost_usd), 0.0)).where(
+        select(func.coalesce(func.sum(UsageRecord.cost_rub), 0.0)).where(
             UsageRecord.created_at >= since
         )
     )
@@ -944,7 +944,7 @@ async def platform_stats(admin: AuditViewer, session: DBDep) -> PlatformStatsOut
         companies=await count(Company),
         projects=await count(Project),
         runs_last_30d=await count(Run, Run.created_at >= since),
-        cost_last_30d_usd=round(float(cost or 0.0), 4),
+        cost_last_30d_rub=round(float(cost or 0.0), 4),
         active_agents=await count(Agent, Agent.is_active.is_(True)),
         active_tools=await count(Tool, Tool.is_active.is_(True)),
     )

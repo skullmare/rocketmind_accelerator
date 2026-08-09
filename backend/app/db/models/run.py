@@ -69,7 +69,7 @@ class Run(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     # Снимок бюджета на момент запуска — лимиты не должны меняться на лету.
     budget: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
-    cost_usd: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    cost_rub: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     output_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
@@ -127,7 +127,7 @@ class RunStep(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     error_message: Mapped[str | None] = mapped_column(Text)
 
     attempt: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    cost_usd: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    cost_rub: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     output_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     tool_calls: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

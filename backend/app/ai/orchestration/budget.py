@@ -33,23 +33,23 @@ class RunBudget:
     max_parallel: int
     max_tool_iterations: int
     max_depth: int
-    max_cost_usd: float
+    max_cost_rub: float
     timeout_seconds: int
     agent_timeout_seconds: int
 
     started_at: float = field(default_factory=time.monotonic)
     steps_executed: int = 0
-    cost_usd: float = 0.0
+    cost_rub: float = 0.0
     depth: int = 0
 
     @classmethod
-    def from_settings(cls, settings: Settings, *, max_cost_usd: float | None = None) -> RunBudget:
+    def from_settings(cls, settings: Settings, *, max_cost_rub: float | None = None) -> RunBudget:
         return cls(
             max_steps=settings.run_max_steps,
             max_parallel=settings.run_max_parallel,
             max_tool_iterations=settings.run_max_tool_iterations,
             max_depth=settings.run_max_depth,
-            max_cost_usd=max_cost_usd or settings.run_max_cost_usd,
+            max_cost_rub=max_cost_rub or settings.run_max_cost_rub,
             timeout_seconds=settings.run_timeout_seconds,
             agent_timeout_seconds=settings.agent_timeout_seconds,
         )
@@ -61,7 +61,7 @@ class RunBudget:
             "max_parallel": self.max_parallel,
             "max_tool_iterations": self.max_tool_iterations,
             "max_depth": self.max_depth,
-            "max_cost_usd": self.max_cost_usd,
+            "max_cost_rub": self.max_cost_rub,
             "timeout_seconds": self.timeout_seconds,
         }
 
@@ -75,9 +75,9 @@ class RunBudget:
 
     @property
     def cost_used_percent(self) -> int:
-        if self.max_cost_usd <= 0:
+        if self.max_cost_rub <= 0:
             return 0
-        return int(min(self.cost_usd / self.max_cost_usd, 1.0) * 100)
+        return int(min(self.cost_rub / self.max_cost_rub, 1.0) * 100)
 
     def check_time(self) -> None:
         if self.elapsed_seconds >= self.timeout_seconds:
@@ -87,10 +87,10 @@ class RunBudget:
             )
 
     def check_cost(self) -> None:
-        if self.cost_usd >= self.max_cost_usd:
+        if self.cost_rub >= self.max_cost_rub:
             raise BudgetExceeded(
                 "cost",
-                f"Запуск исчерпал бюджет ({self.max_cost_usd:.2f} USD)",
+                f"Запуск исчерпал бюджет ({self.max_cost_rub:.2f} ₽)",
             )
 
     def register_step(self) -> None:
@@ -102,8 +102,8 @@ class RunBudget:
                 f"Превышен лимит шагов запуска ({self.max_steps})",
             )
 
-    def register_cost(self, amount_usd: float) -> None:
-        self.cost_usd += amount_usd
+    def register_cost(self, amount_rub: float) -> None:
+        self.cost_rub += amount_rub
         self.check_cost()
 
     def enter_depth(self) -> None:

@@ -48,7 +48,7 @@ class ToolFactory:
             **tool.config,
             **(config_override or {}),
             "timeout_seconds": tool.timeout_seconds,
-            "cost_per_call_usd": tool.cost_per_call_usd,
+            "cost_per_call_rub": tool.cost_per_call_rub,
         }
         config |= self._secrets_for(tool.implementation)
 
@@ -69,8 +69,8 @@ class ToolFactory:
         """
         if implementation == WebSearchTool.implementation_key:
             return {
-                "api_key": self._settings.openrouter_api_key,
-                "base_url": self._settings.openrouter_base_url,
+                "api_key": self._settings.routerai_api_key,
+                "base_url": self._settings.routerai_base_url,
                 "model": self._settings.web_search_model,
             }
         return {}

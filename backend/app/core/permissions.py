@@ -58,7 +58,7 @@ PERMISSION_LABELS: dict[Permission, str] = {
 PERMISSION_DESCRIPTIONS: dict[Permission, str] = {
     Permission.agents_manage: "Создание, настройка и удаление агентов, их инструментов и знаний.",
     Permission.tools_manage: "Включение и выключение инструментов агентов.",
-    Permission.models_manage: "Подключение моделей OpenRouter и обновление цен.",
+    Permission.models_manage: "Подключение моделей RouterAI и обновление цен.",
     Permission.knowledge_manage: "Базы знаний платформы: документы, загрузка, переиндексация.",
     Permission.roles_manage: "Создание ролей и наборов прав администрирования.",
     Permission.users_manage: "Список пользователей, выдача ролей, отключение учётных записей.",

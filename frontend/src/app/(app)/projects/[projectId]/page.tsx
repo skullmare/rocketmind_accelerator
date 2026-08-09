@@ -218,9 +218,9 @@ export default function ProjectChatPage() {
               Alex работает
             </Badge>
           ) : null}
-          {stream.costUsd > 0 ? (
+          {stream.costRub > 0 ? (
             <span className="font-caption text-12 text-muted-foreground">
-              {formatCost(stream.costUsd)}
+              {formatCost(stream.costRub)}
             </span>
           ) : null}
         </div>

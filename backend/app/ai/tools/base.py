@@ -49,7 +49,7 @@ class ToolResult:
     #: Источники (ссылки), безопасные для показа пользователю.
     sources: list[dict[str, str]] = field(default_factory=list)
     #: Фактическая стоимость вызова, если инструмент платный.
-    cost_usd: float = 0.0
+    cost_rub: float = 0.0
     success: bool = True
 
     @classmethod

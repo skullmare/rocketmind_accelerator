@@ -22,7 +22,6 @@ from app.api.deps import (
     CompanyAccessDep,
     CurrentUser,
     PaymentDep,
-    SettingsDep,
     TransferDep,
     UsageDep,
     UserBalanceDep,
@@ -54,7 +53,7 @@ router = APIRouter(tags=["billing"])
 
 @router.get("/companies/{company_id}/billing/balance", response_model=BalanceOut)
 async def get_balance(
-    company_id: UUID, access: CompanyAccessDep, balance: BalanceDep, settings: SettingsDep
+    company_id: UUID, access: CompanyAccessDep, balance: BalanceDep
 ) -> BalanceOut:
     """Текущий баланс компании."""
     snapshot = await balance.snapshot(company_id)
@@ -62,7 +61,6 @@ async def get_balance(
         amount_rub=round(float(snapshot.amount_rub), 2),
         total_topped_up_rub=round(float(snapshot.total_topped_up_rub), 2),
         total_spent_rub=round(float(snapshot.total_spent_rub), 2),
-        usd_rub_rate=settings.usd_rub_rate,
     )
 
 
@@ -103,7 +101,6 @@ async def usage_summary(
         calls=summary.calls,
         input_tokens=summary.input_tokens,
         output_tokens=summary.output_tokens,
-        cost_usd=summary.cost_usd,
         cost_rub=round(float(summary.cost_rub), 2),
         runs=summary.runs,
         messages=summary.messages,

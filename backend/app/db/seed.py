@@ -36,55 +36,55 @@ GLOBAL_KB_SLUG = "rocketmin-methodology"
 
 
 #: Стартовый набор моделей, чтобы платформа работала сразу после установки:
-#: до первого захода в админ-панель каталог OpenRouter ещё не прочитан, а
+#: до первого захода в админ-панель каталог RouterAI ещё не прочитан, а
 #: агентам уже нужна модель по умолчанию.
 #:
-#: Цены — за 1M токенов, ориентир на момент установки. Фактическая стоимость
-#: вызова берётся из ответа OpenRouter, а прайс подтягивается из каталога
-#: провайдера кнопкой «Обновить цены» в `/admin/models`.
+#: Цены — в рублях за 1M токенов, ориентир на момент установки. Актуальный
+#: прайс подтягивается из каталога провайдера кнопкой «Обновить цены»
+#: в `/admin/models`.
 #:
 #: Модель по умолчанию — намеренно дешёвая: агенты стартуют на ней, а
 #: «тяжёлую» модель администратор назначает точечно тем агентам, где это
 #: оправдано (финансовая модель, стратегия), в разделе «Агенты».
 DEFAULT_MODELS: list[dict[str, object]] = [
     {
-        "provider": "openrouter",
+        "provider": "routerai",
         "model_key": "openai/gpt-4.1-mini",
         "display_name": "GPT-4.1 mini",
         "description": "Модель по умолчанию: недорогая, быстрая, поддерживает инструменты.",
-        "input_price_per_1m": 0.4,
-        "output_price_per_1m": 1.6,
+        "input_price_per_1m": 42.73,
+        "output_price_per_1m": 170.91,
         "context_window": 128_000,
         "max_output_tokens": 8_192,
         "is_default": True,
     },
     {
-        "provider": "openrouter",
+        "provider": "routerai",
         "model_key": "anthropic/claude-sonnet-4.5",
         "display_name": "Claude Sonnet 4.5",
         "description": "Для сложных задач: сильная в рассуждениях и работе с инструментами.",
-        "input_price_per_1m": 3.0,
-        "output_price_per_1m": 15.0,
+        "input_price_per_1m": 320.45,
+        "output_price_per_1m": 1602.25,
         "context_window": 200_000,
         "max_output_tokens": 16_384,
     },
     {
-        "provider": "openrouter",
+        "provider": "routerai",
         "model_key": "openai/gpt-4.1",
         "display_name": "GPT-4.1",
         "description": "Альтернативная модель общего назначения.",
-        "input_price_per_1m": 2.0,
-        "output_price_per_1m": 8.0,
+        "input_price_per_1m": 213.63,
+        "output_price_per_1m": 854.53,
         "context_window": 128_000,
         "max_output_tokens": 16_384,
     },
     {
-        "provider": "openrouter",
+        "provider": "routerai",
         "model_key": "google/gemini-2.5-flash",
         "display_name": "Gemini 2.5 Flash",
         "description": "Быстрая модель для массовых аналитических задач.",
-        "input_price_per_1m": 0.3,
-        "output_price_per_1m": 2.5,
+        "input_price_per_1m": 32.04,
+        "output_price_per_1m": 267.04,
         "context_window": 1_000_000,
         "max_output_tokens": 8_192,
     },
@@ -104,7 +104,7 @@ DEFAULT_TOOLS: list[dict[str, object]] = [
         "implementation": "web_search",
         "timeout_seconds": 60,
         "max_calls_per_run": 12,
-        "cost_per_call_usd": 0.005,
+        "cost_per_call_rub": 0.54,
     },
     {
         "key": "knowledge_search",
@@ -117,7 +117,7 @@ DEFAULT_TOOLS: list[dict[str, object]] = [
         "implementation": "knowledge_search",
         "timeout_seconds": 30,
         "max_calls_per_run": 15,
-        "cost_per_call_usd": 0.0,
+        "cost_per_call_rub": 0.0,
     },
 ]
 

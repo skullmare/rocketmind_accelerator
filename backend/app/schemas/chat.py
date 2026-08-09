@@ -65,7 +65,7 @@ class RunStepOut(APIModel):
     status: str
     summary: str | None = None
     wave: int = 0
-    cost_usd: float = 0.0
+    cost_rub: float = 0.0
     started_at: datetime | None = None
     finished_at: datetime | None = None
 
@@ -76,7 +76,7 @@ class RunOut(APIModel):
     title: str
     status: str
     plan: dict[str, Any] = Field(default_factory=dict)
-    cost_usd: float = 0.0
+    cost_rub: float = 0.0
     error_message: str | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None

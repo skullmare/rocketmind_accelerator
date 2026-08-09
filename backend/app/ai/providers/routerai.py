@@ -1,9 +1,15 @@
-"""Адаптер OpenRouter (OpenAI-совместимый chat completions API).
+"""Адаптер RouterAI (OpenAI-совместимый chat completions API).
 
-Единственное место в системе, знающее про OpenRouter. Здесь же выполняется
+Единственное место в системе, знающее про RouterAI. Здесь же выполняется
 критичная для безопасности операция: **отбрасывание полей с внутренними
 рассуждениями модели** (`reasoning`, `reasoning_details`) до того, как ответ
 попадёт в доменные объекты.
+
+Стоимость вызова RouterAI в ответе `chat/completions` не возвращает — её
+отдаёт отдельный запрос `GET /v1/generation`. Второй HTTP-запрос на каждый
+вызов модели стоил бы дороже, чем даёт точность, поэтому стоимость считается
+по прайс-листу каталога (цены RouterAI публикует в рублях — в той же валюте,
+в которой ведётся баланс).
 """
 
 from __future__ import annotations
@@ -28,10 +34,10 @@ from app.core.net import build_api_client
 log = get_logger(__name__)
 
 
-class OpenRouterProvider:
-    """Провайдер моделей через OpenRouter."""
+class RouterAIProvider:
+    """Провайдер моделей через RouterAI."""
 
-    name = "openrouter"
+    name = "routerai"
 
     def __init__(
         self,
@@ -39,20 +45,15 @@ class OpenRouterProvider:
         api_key: str,
         base_url: str,
         timeout_seconds: float,
-        app_url: str = "",
-        app_name: str = "R-Accelerator",
     ) -> None:
         if not api_key:
-            raise ValueError("OPENROUTER_API_KEY не задан")
+            raise ValueError("ROUTERAI_API_KEY не задан")
         self._client = build_api_client(
             base_url,
             timeout=timeout_seconds,
             headers={
                 "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json",
-                # OpenRouter использует эти заголовки для атрибуции приложения.
-                "HTTP-Referer": app_url,
-                "X-Title": app_name,
             },
         )
 
@@ -73,7 +74,7 @@ class OpenRouterProvider:
         if response.status_code >= 400:
             # Тело ответа может содержать эхо промпта — наружу его не отдаём.
             log.error(
-                "openrouter_error",
+                "routerai_error",
                 status=response.status_code,
                 body=response.text[:500],
                 model=request.model,
@@ -95,7 +96,7 @@ class OpenRouterProvider:
             async with self._client.stream("POST", "/chat/completions", json=payload) as response:
                 if response.status_code >= 400:
                     await response.aread()
-                    log.error("openrouter_stream_error", status=response.status_code)
+                    log.error("routerai_stream_error", status=response.status_code)
                     raise ExternalServiceError(
                         f"Провайдер модели вернул ошибку {response.status_code}"
                     )
@@ -117,9 +118,6 @@ class OpenRouterProvider:
             "messages": [message.to_wire() for message in request.messages],
             "temperature": request.temperature,
             "max_tokens": request.max_output_tokens,
-            # Просим OpenRouter вернуть фактическую стоимость вызова: иначе
-            # наш расчёт по прайс-листу расходится с биллингом провайдера.
-            "usage": {"include": True},
         }
         if request.tools:
             payload["tools"] = [tool.to_wire() for tool in request.tools]
@@ -179,23 +177,37 @@ class OpenRouterProvider:
 
 
 def parse_usage(raw: dict[str, Any] | None) -> Usage:
-    """Разбирает блок usage ответа, включая фактическую стоимость.
+    """Разбирает блок usage ответа.
 
-    OpenRouter отдаёт `cost` в долларах, когда запрошен учёт потребления,
-    и `prompt_tokens_details.cached_tokens` — для кэшированной части промпта.
+    RouterAI документирует счётчики в терминах `input_tokens`/`output_tokens`,
+    а OpenAI-совместимый режим отдаёт те же значения как `prompt_tokens`/
+    `completion_tokens`. Читаются оба написания: какое именно придёт, зависит
+    от модели и апстрим-провайдера, и терять на этом учёт токенов нельзя.
+
+    Стоимость (`cost`) в ответе не приходит, но если провайдер её всё же
+    вернул — она берётся как есть: RouterAI считает в валюте баланса, рублях.
     """
     if not raw:
         return Usage()
 
     cost = raw.get("cost")
-    details = raw.get("prompt_tokens_details") or {}
+    details = raw.get("prompt_tokens_details") or raw.get("input_tokens_details") or {}
 
     return Usage(
-        input_tokens=int(raw.get("prompt_tokens", 0)),
-        output_tokens=int(raw.get("completion_tokens", 0)),
-        cached_input_tokens=int(details.get("cached_tokens", 0) or 0),
-        cost_usd=float(cost) if isinstance(cost, (int, float)) else None,
+        input_tokens=_token_count(raw, "prompt_tokens", "input_tokens"),
+        output_tokens=_token_count(raw, "completion_tokens", "output_tokens"),
+        cached_input_tokens=int(details.get("cached_tokens") or 0),
+        cost_rub=float(cost) if isinstance(cost, (int, float)) else None,
     )
+
+
+def _token_count(raw: dict[str, Any], *names: str) -> int:
+    """Первый заполненный счётчик токенов из перечисленных написаний."""
+    for name in names:
+        value = raw.get(name)
+        if value:
+            return int(value)
+    return 0
 
 
 class _StreamAccumulator:
@@ -287,8 +299,8 @@ class _StreamAccumulator:
         )
 
 
-class OpenRouterEmbeddingProvider:
-    """Провайдер эмбеддингов через OpenRouter `/embeddings`.
+class RouterAIEmbeddingProvider:
+    """Провайдер эмбеддингов через RouterAI `/embeddings`.
 
     Используются тот же ключ и тот же адрес, что и для языковых моделей:
     отдельный сервис эмбеддингов не нужен.
@@ -298,7 +310,7 @@ class OpenRouterEmbeddingProvider:
     векторы перепутаются местами с исходными фрагментами документа.
     """
 
-    name = "openrouter"
+    name = "routerai"
 
     def __init__(
         self,
@@ -310,7 +322,7 @@ class OpenRouterEmbeddingProvider:
         timeout_seconds: float = 60.0,
     ) -> None:
         if not api_key:
-            raise ValueError("OPENROUTER_API_KEY не задан")
+            raise ValueError("ROUTERAI_API_KEY не задан")
         self._model = model
         self.dimensions = dimensions
         self._client = build_api_client(

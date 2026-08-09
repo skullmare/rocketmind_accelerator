@@ -68,12 +68,12 @@ class UsageSink(Protocol):
         model_key: str,
         pricing: ModelPricing,
         usage: Usage,
-        cost_usd: float,
+        cost_rub: float,
         agent_key: str | None,
     ) -> None: ...
 
     async def on_tool_call(
-        self, *, tool_key: str, cost_usd: float, agent_key: str | None
+        self, *, tool_key: str, cost_rub: float, agent_key: str | None
     ) -> None: ...
 
 
@@ -86,13 +86,13 @@ class LLMGateway:
         *,
         breaker: CircuitBreaker | None = None,
         accumulator: CostAccumulator | None = None,
-        max_cost_usd: float | None = None,
+        max_cost_rub: float | None = None,
         usage_sink: UsageSink | None = None,
     ) -> None:
         self._provider = provider
         self._breaker = breaker
         self._accumulator = accumulator or CostAccumulator()
-        self._max_cost_usd = max_cost_usd
+        self._max_cost_rub = max_cost_rub
         self._usage_sink = usage_sink
 
     @property
@@ -123,8 +123,8 @@ class LLMGateway:
             model=result.model,
             input_tokens=result.usage.input_tokens,
             output_tokens=result.usage.output_tokens,
-            cost_usd=round(spent, 6),
-            run_cost_usd=round(self._accumulator.cost_usd, 6),
+            cost_rub=round(spent, 6),
+            run_cost_rub=round(self._accumulator.cost_rub, 6),
             duration_seconds=round(duration, 3),
             finish_reason=result.finish_reason,
         )
@@ -173,15 +173,15 @@ class LLMGateway:
                 model=final.model,
                 input_tokens=final.usage.input_tokens,
                 output_tokens=final.usage.output_tokens,
-                cost_usd=round(spent, 6),
-                run_cost_usd=round(self._accumulator.cost_usd, 6),
+                cost_rub=round(spent, 6),
+                run_cost_rub=round(self._accumulator.cost_rub, 6),
                 duration_seconds=round(time.monotonic() - started, 3),
                 tool_calls=len(final.tool_calls),
             )
             await self._report_usage(binding, final, spent, agent_key)
 
     async def record_tool_cost(
-        self, *, tool_key: str, cost_usd: float, agent_key: str | None = None
+        self, *, tool_key: str, cost_rub: float, agent_key: str | None = None
     ) -> None:
         """Учитывает стоимость платного вызова инструмента.
 
@@ -190,21 +190,21 @@ class LLMGateway:
         ход» считалось в одном месте, а бюджет останавливал работу независимо
         от того, на что именно ушли деньги.
         """
-        if cost_usd <= 0:
+        if cost_rub <= 0:
             return
 
-        self._accumulator.add_flat(cost_usd)
+        self._accumulator.add_flat(cost_rub)
         log.info(
             "tool_cost",
             tool=tool_key,
             agent=agent_key,
-            cost_usd=round(cost_usd, 6),
-            run_cost_usd=round(self._accumulator.cost_usd, 6),
+            cost_rub=round(cost_rub, 6),
+            run_cost_rub=round(self._accumulator.cost_rub, 6),
         )
         if self._usage_sink is not None:
             try:
                 await self._usage_sink.on_tool_call(
-                    tool_key=tool_key, cost_usd=cost_usd, agent_key=agent_key
+                    tool_key=tool_key, cost_rub=cost_rub, agent_key=agent_key
                 )
             except Exception as exc:  # noqa: BLE001 - учёт не должен ронять ход
                 log.error("tool_usage_report_failed", tool=tool_key, error=str(exc))
@@ -213,7 +213,7 @@ class LLMGateway:
         self,
         binding: ModelBinding,
         result: CompletionResult,
-        cost_usd: float,
+        cost_rub: float,
         agent_key: str | None,
     ) -> None:
         """Передаёт выполненный вызов в биллинг.
@@ -229,7 +229,7 @@ class LLMGateway:
                 model_key=result.model or binding.model_key,
                 pricing=binding.pricing,
                 usage=result.usage,
-                cost_usd=cost_usd,
+                cost_rub=cost_rub,
                 agent_key=agent_key,
             )
         except Exception as exc:  # noqa: BLE001 - учёт не должен ронять ход
@@ -276,12 +276,12 @@ class LLMGateway:
 
     def _assert_budget_available(self) -> None:
         """Прерывает работу, если бюджет запуска исчерпан."""
-        if self._max_cost_usd is None:
+        if self._max_cost_rub is None:
             return
-        if self._accumulator.cost_usd >= self._max_cost_usd:
+        if self._accumulator.cost_rub >= self._max_cost_rub:
             raise BudgetExhausted(
-                f"Исчерпан бюджет запуска: {self._accumulator.cost_usd:.4f} USD "
-                f"из {self._max_cost_usd:.2f} USD"
+                f"Исчерпан бюджет запуска: {self._accumulator.cost_rub:.4f} ₽ "
+                f"из {self._max_cost_rub:.2f} ₽"
             )
 
 
