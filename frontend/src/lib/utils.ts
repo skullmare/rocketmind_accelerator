@@ -1,5 +1,20 @@
 import { type ClassValue, clsx } from "clsx";
-import { twMerge } from "tailwind-merge";
+import { extendTailwindMerge } from "tailwind-merge";
+
+/**
+ * Размерная шкала дизайн-системы: `text-14`, `text-16` и так далее.
+ *
+ * tailwind-merge знает стандартную шкалу (`text-sm`, `text-lg`) и о нашей
+ * не догадывается: `text-14` он принимал за цвет текста и вычёркивал
+ * настоящий цвет, стоявший раньше в списке классов. Так жёлтая кнопка
+ * теряла `text-primary-foreground` и в тёмной теме получала белый текст
+ * по наследству — на жёлтом фоне он не читается.
+ */
+const FONT_SIZES = [10, 12, 14, 16, 18, 19, 20, 24, 25, 28, 30, 32, 40, 52, 80].map(String);
+
+const twMerge = extendTailwindMerge({
+  extend: { classGroups: { "font-size": [{ text: FONT_SIZES }] } },
+});
 
 /** Объединяет классы Tailwind, разрешая конфликты в пользу последнего. */
 export function cn(...inputs: ClassValue[]): string {

@@ -24,6 +24,19 @@ import { cn, formatBytes, formatRelative } from "@/lib/utils";
 const MAX_HEIGHT_PX = 220;
 const MAX_ATTACHMENTS = 10;
 
+/** Добавляет файлы к вложениям, пропуская уже прикреплённые и повторы внутри партии. */
+function mergeAttachments(current: StoredFile[], added: StoredFile[]): StoredFile[] {
+  const known = new Set(current.map((file) => file.id));
+  const merged = [...current];
+
+  for (const file of added) {
+    if (known.has(file.id)) continue;
+    known.add(file.id);
+    merged.push(file);
+  }
+  return merged.slice(0, MAX_ATTACHMENTS);
+}
+
 export function Composer({
   companyId,
   projectId,
@@ -69,7 +82,12 @@ export function Composer({
         for (const file of Array.from(files)) {
           uploaded.push(await api.files.upload(companyId, file, projectId));
         }
-        setAttachments((current) => [...current, ...uploaded].slice(0, MAX_ATTACHMENTS));
+        // Один и тот же файл — одно вложение. Хранилище узнаёт повторную
+        // загрузку по контрольной сумме и возвращает уже существующую
+        // запись, поэтому две одинаковые картинки приходят с одним и тем
+        // же id: без этой проверки в списке появлялись бы две карточки
+        // одного файла.
+        setAttachments((current) => mergeAttachments(current, uploaded));
       } catch (error) {
         onError(
           error instanceof ApiError ? error.message : "Не удалось загрузить файл",
@@ -98,11 +116,7 @@ export function Composer({
   }, [companyId, onError]);
 
   const attachExisting = (file: StoredFile) => {
-    setAttachments((current) =>
-      current.some((item) => item.id === file.id)
-        ? current
-        : [...current, file].slice(0, MAX_ATTACHMENTS),
-    );
+    setAttachments((current) => mergeAttachments(current, [file]));
     setLibraryOpen(false);
   };
 

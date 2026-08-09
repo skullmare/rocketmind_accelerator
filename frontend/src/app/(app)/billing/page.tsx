@@ -198,11 +198,11 @@ function BillingContent() {
             </CardContent>
           </Card>
 
+          {/* Число вызовов не показывается: пользователь платит не за вызовы,
+              а за работу, и сама цифра ни о чём ему не говорит. Кому нужны
+              подробности — ниже журнал, где видно каждый вызов. */}
           {summary.data ? (
-            <>
-              <Stat label="Вызовов агентов" value={String(summary.data.calls)} />
-              <Stat label="Расход за 30 дней" value={formatRub(summary.data.cost_rub)} />
-            </>
+            <Stat label="Расход за 30 дней" value={formatRub(summary.data.cost_rub)} />
           ) : null}
         </div>
 
