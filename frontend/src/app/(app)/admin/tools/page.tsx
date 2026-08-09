@@ -34,7 +34,10 @@ export default function AdminToolsPage() {
   });
 
   return (
-    <div className="mx-auto max-w-3xl">
+    // Список прижат к левому краю, как и в остальных разделах админки:
+    // после удаления формы создания карточка осталась одна, и центрировать
+    // её значило бы ломать общую вертикаль страницы.
+    <div className="max-w-3xl">
       <Card>
         <CardHeader>
           <CardTitle>Инструменты</CardTitle>
