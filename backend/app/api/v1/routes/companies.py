@@ -18,6 +18,7 @@ from app.schemas.auth import UserOut
 from app.schemas.common import OkResponse
 from app.schemas.workspace import (
     CompanyCreateIn,
+    CompanyDeletedOut,
     CompanyOut,
     CompanyUpdateIn,
     CompanyWithRoleOut,
@@ -66,7 +67,11 @@ async def list_companies(
 ) -> list[CompanyWithRoleOut]:
     """Компании текущего пользователя."""
     return [
-        CompanyWithRoleOut(company=CompanyOut.model_validate(company), role=role)
+        CompanyWithRoleOut(
+            company=CompanyOut.model_validate(company),
+            role=role,
+            is_owner=company.owner_id == user.id,
+        )
         for company, role in await companies.list_for_user(user)
     ]
 
@@ -96,6 +101,39 @@ async def update_company(
         ip_address=client_ip(request),
     )
     return CompanyOut.model_validate(company)
+
+
+@router.delete("/{company_id}", response_model=CompanyDeletedOut)
+async def delete_company(
+    request: Request,
+    access: CompanyAccessDep,
+    companies: CompanyServiceDep,
+    audit: AuditDep,
+) -> CompanyDeletedOut:
+    """Удаляет компанию. Доступно только её владельцу.
+
+    Остаток баланса переходит на личный баланс владельца — оттуда его можно
+    перевести в другую компанию.
+    """
+    access.require(CompanyRole.owner)
+    company_id, company_name = access.company.id, access.company.name
+    transferred = await companies.delete(access.company, access.user)
+
+    await audit.record(
+        AuditAction.company_deleted,
+        actor_user_id=access.user.id,
+        target_type="company",
+        target_id=company_id,
+        ip_address=client_ip(request),
+        payload={"name": company_name, "transferred_rub": float(transferred)},
+    )
+    return CompanyDeletedOut(
+        transferred_rub=round(float(transferred), 2),
+        message=(
+            f"Компания «{company_name}» удалена, "
+            f"остаток {round(float(transferred), 2)} ₽ переведён на ваш личный баланс"
+        ),
+    )
 
 
 @router.get("/{company_id}/members", response_model=list[MemberOut])
@@ -181,9 +219,9 @@ async def remove_member(
     companies: CompanyServiceDep,
     audit: AuditDep,
 ) -> OkResponse:
-    """Удаляет участника из компании."""
+    """Удаляет участника из компании. Требуется роль admin или owner."""
     access.require(CompanyRole.admin)
-    await companies.remove_member(company_id, member_id)
+    await companies.remove_member(company_id, member_id, actor_role=access.role)
     await audit.record(
         AuditAction.member_removed,
         actor_user_id=access.user.id,

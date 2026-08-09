@@ -25,9 +25,23 @@ from app.billing.pricing import TokenPrices, rub_to_usd, usd_to_rub
 from app.core.config import Settings
 from app.core.errors import QuotaExceeded
 from app.core.logging import get_logger
-from app.db.models import Company, Message, Run, RunStatus, UsageKind, UsageRecord
+from app.db.models import Agent, Company, Message, Run, RunStatus, UsageKind, UsageRecord
 
 log = get_logger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class UsagePage:
+    """Страница журнала потребления вместе с названиями агентов.
+
+    Названия приезжают отдельным словарём, а не колонкой в записи: агента
+    могли переименовать или удалить уже после вызова, а запись потребления
+    неизменяема и хранит только ключ.
+    """
+
+    records: list[UsageRecord]
+    total: int
+    agent_names: dict[str, str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,10 +198,8 @@ class UsageService:
 
     # --- Отчёты -------------------------------------------------------------
 
-    async def records(
-        self, company_id: UUID, *, limit: int = 50, offset: int = 0
-    ) -> tuple[list[UsageRecord], int]:
-        """Страница записей потребления и их общее количество."""
+    async def records(self, company_id: UUID, *, limit: int = 50, offset: int = 0) -> UsagePage:
+        """Страница записей потребления с названиями агентов."""
         total = await self._session.scalar(
             select(func.count(UsageRecord.id)).where(UsageRecord.company_id == company_id)
         )
@@ -198,7 +210,20 @@ class UsageService:
             .limit(min(limit, 200))
             .offset(offset)
         )
-        return list(rows.scalars()), int(total or 0)
+        records = list(rows.scalars())
+        names = await self._agent_names({record.agent_key for record in records})
+        return UsagePage(records=records, total=int(total or 0), agent_names=names)
+
+    async def _agent_names(self, keys: set[str | None]) -> dict[str, str]:
+        """Названия агентов по их ключам — для интерфейса."""
+        wanted = {key for key in keys if key}
+        if not wanted:
+            return {}
+
+        rows = await self._session.execute(
+            select(Agent.key, Agent.name).where(Agent.key.in_(wanted))
+        )
+        return dict(rows.all())  # type: ignore[arg-type]
 
     async def summary(self, company_id: UUID, *, days: int = 30) -> UsageSummary:
         """Итоги расходов компании за период."""
@@ -240,8 +265,11 @@ class UsageService:
 
         Одна функция на оба разреза: запрос отличается только колонкой
         группировки, а дублировать его ради разного имени поля незачем.
+        В разрезе по агентам к каждой строке подставляется название агента:
+        системный ключ пользователю ничего не говорит.
         """
-        column = UsageRecord.resource_key if by == "model" else UsageRecord.agent_key
+        by_agent = by != "model"
+        column = UsageRecord.agent_key if by_agent else UsageRecord.resource_key
         since = datetime.now(UTC) - timedelta(days=days)
 
         rows = await self._session.execute(
@@ -257,9 +285,12 @@ class UsageService:
             .group_by(column)
             .order_by(func.sum(UsageRecord.cost_rub).desc())
         )
+        grouped = list(rows)
+        names = await self._agent_names({row.key for row in grouped}) if by_agent else {}
         return [
             {
                 "key": row.key or "alex",
+                "label": names.get(row.key or "alex", row.key or "alex"),
                 "cost_usd": round(float(row.cost_usd or 0), 6),
                 "cost_rub": float(row.cost_rub or 0),
                 "input_tokens": int(row.input_tokens or 0),

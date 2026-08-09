@@ -3,16 +3,19 @@
 /**
  * Биллинг компании.
  *
- * Тарифов нет: у компании есть рублёвый баланс, и стоимость каждого вызова
- * модели списывается с него сразу. Поэтому раздел устроен как выписка по
- * счёту — видно, какая модель вызывалась, по какой цене за 1M токенов,
- * сколько токенов ушло на вход и на выход и во сколько это обошлось
- * в рублях. Ничего не агрегируется «до понятного» — пользователь должен
- * иметь возможность проверить счёт до последнего вызова.
+ * Тарифов нет: у компании есть рублёвый баланс, и стоимость каждой задачи
+ * списывается с него сразу. Раздел устроен как выписка по счёту — видно,
+ * какой агент работал, сколько токенов ушло на вход и на выход и во сколько
+ * это обошлось в рублях. Ничего не агрегируется «до понятного»: пользователь
+ * должен иметь возможность проверить счёт до последнего вызова.
+ *
+ * Языковые модели пользователю не показываются: он покупает работу команды
+ * агентов, а на какой модели каждый из них работает — решение платформы,
+ * которое меняется в админ-панели и ни на что в счёте не влияет.
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDownCircle, ArrowUpCircle, Loader2, Wallet } from "lucide-react";
+import { ArrowDownCircle, ArrowRightLeft, ArrowUpCircle, Loader2, Wallet } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -24,7 +27,7 @@ import { Input, Label } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import { useCurrentCompany } from "@/lib/store";
-import type { PaymentStatus } from "@/lib/types";
+import type { PaymentStatus, PersonalBalanceEntry } from "@/lib/types";
 import { cn, formatDateTime, formatRub, formatTokens } from "@/lib/utils";
 
 const PAGE_SIZE = 25;
@@ -73,9 +76,9 @@ function BillingContent() {
     enabled: Boolean(companyId),
   });
 
-  const byModel = useQuery({
-    queryKey: ["billing-breakdown", companyId, "model"],
-    queryFn: () => api.billing.breakdown(companyId!, "model"),
+  const byAgent = useQuery({
+    queryKey: ["billing-breakdown", companyId, "agent"],
+    queryFn: () => api.billing.breakdown(companyId!, "agent"),
     enabled: Boolean(companyId),
   });
 
@@ -85,10 +88,27 @@ function BillingContent() {
     enabled: Boolean(companyId),
   });
 
+  // Личный баланс не привязан к компании: на нём лежат остатки удалённых
+  // компаний, и отсюда их переводят на баланс текущей.
+  const personal = useQuery({
+    queryKey: ["personal-balance"],
+    queryFn: api.billing.personal,
+  });
+
   const refreshBilling = () => {
     void queryClient.invalidateQueries({ queryKey: ["balance", companyId] });
     void queryClient.invalidateQueries({ queryKey: ["payments", companyId] });
+    void queryClient.invalidateQueries({ queryKey: ["personal-balance"] });
   };
+
+  const transfer = useMutation({
+    mutationFn: (amountRub: number) => api.billing.transfer(companyId!, amountRub),
+    onSuccess: (result) => {
+      refreshBilling();
+      toast.success(`${formatRub(result.amount_rub)} переведено на баланс компании`);
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
 
   const topUp = useMutation({
     mutationFn: () => api.billing.topUp(companyId!, Number(amount)),
@@ -139,8 +159,8 @@ function BillingContent() {
       <div>
         <h1 className="h3 text-foreground">Биллинг</h1>
         <p className="mt-2 text-14 text-muted-foreground">
-          Баланс закреплён за компанией «{current?.company.name}». Стоимость каждого
-          вызова модели списывается с него сразу после ответа.
+          Баланс закреплён за компанией «{current?.company.name}». Стоимость работы
+          агентов списывается с него сразу после ответа.
         </p>
       </div>
 
@@ -169,9 +189,6 @@ function BillingContent() {
                 <p className="mt-1 text-12 text-muted-foreground">
                   Пополнено {formatRub(balance.data?.total_topped_up_rub ?? 0)} · Потрачено{" "}
                   {formatRub(balance.data?.total_spent_rub ?? 0)}
-                </p>
-                <p className="mt-2 text-12 text-muted-foreground">
-                  Курс расчёта: 1 $ = {balance.data?.usd_rub_rate ?? 0} ₽
                 </p>
                 {(balance.data?.amount_rub ?? 0) <= 0 ? (
                   <p className="mt-3 text-12 text-destructive">
@@ -239,10 +256,22 @@ function BillingContent() {
         </Card>
       </div>
 
+      {/* Личный баланс: остатки удалённых компаний */}
+      {(personal.data?.amount_rub ?? 0) > 0 || (personal.data?.entries.length ?? 0) > 0 ? (
+        <PersonalBalanceCard
+          amountRub={personal.data?.amount_rub ?? 0}
+          entries={personal.data?.entries ?? []}
+          companyName={current?.company.name ?? ""}
+          canTransfer={canTopUp}
+          pending={transfer.isPending}
+          onTransfer={(amountRub) => transfer.mutate(amountRub)}
+        />
+      ) : null}
+
       {/* Свод за 30 дней */}
       {summary.data ? (
         <div className="grid gap-4 sm:grid-cols-4">
-          <Stat label="Вызовов моделей" value={String(summary.data.calls)} />
+          <Stat label="Вызовов агентов" value={String(summary.data.calls)} />
           <Stat label="Токенов на вход" value={formatTokens(summary.data.input_tokens)} />
           <Stat label="Токенов на выход" value={formatTokens(summary.data.output_tokens)} />
           <Stat label="Расход за 30 дней" value={formatRub(summary.data.cost_rub)} />
@@ -259,18 +288,16 @@ function BillingContent() {
             <Skeleton className="h-40" />
           ) : (usage.data?.items ?? []).length === 0 ? (
             <p className="py-10 text-center text-14 text-muted-foreground">
-              Расходов пока нет: ни один агент ещё не обращался к модели.
+              Расходов пока нет: агенты ещё не брались за задачи.
             </p>
           ) : (
             <>
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[820px] text-14">
+                <table className="w-full min-w-[560px] text-14">
                   <thead>
                     <tr className="border-b border-border text-left font-mono text-12 uppercase tracking-[0.08em] text-muted-foreground">
                       <th className="py-2 pr-3 font-normal">Когда</th>
-                      <th className="py-2 pr-3 font-normal">Модель</th>
                       <th className="py-2 pr-3 font-normal">Агент</th>
-                      <th className="py-2 pr-3 text-right font-normal">Цена за 1M (вх/вых)</th>
                       <th className="py-2 pr-3 text-right font-normal">Токены вх</th>
                       <th className="py-2 pr-3 text-right font-normal">Токены вых</th>
                       <th className="py-2 text-right font-normal">Стоимость</th>
@@ -282,15 +309,11 @@ function BillingContent() {
                         <td className="whitespace-nowrap py-2.5 pr-3 text-muted-foreground">
                           {formatDateTime(record.created_at)}
                         </td>
-                        <td className="py-2.5 pr-3 font-caption text-12">
-                          {record.resource_key}
-                        </td>
-                        <td className="py-2.5 pr-3 text-muted-foreground">
-                          {record.agent_key ?? "—"}
-                        </td>
-                        <td className="whitespace-nowrap py-2.5 pr-3 text-right text-muted-foreground">
-                          ${record.input_price_per_1m.toFixed(2)} / $
-                          {record.output_price_per_1m.toFixed(2)}
+                        {/* Название агента, а не системный ключ: ключ ничего
+                            не говорит пользователю. Если агента уже удалили,
+                            остаётся ключ — это лучше пустой ячейки. */}
+                        <td className="py-2.5 pr-3">
+                          {record.agent_name ?? record.agent_key ?? "—"}
                         </td>
                         <td className="py-2.5 pr-3 text-right">
                           {formatTokens(record.input_tokens)}
@@ -336,22 +359,22 @@ function BillingContent() {
         </CardContent>
       </Card>
 
-      {/* Расходы по моделям */}
+      {/* Расходы по агентам: пользователь покупает работу команды, а не модели */}
       <Card>
         <CardHeader>
-          <CardTitle>Расходы по моделям за 30 дней</CardTitle>
+          <CardTitle>Расходы по агентам за 30 дней</CardTitle>
         </CardHeader>
         <CardContent>
-          {byModel.isLoading ? (
+          {byAgent.isLoading ? (
             <Skeleton className="h-20" />
-          ) : (byModel.data ?? []).length === 0 ? (
+          ) : (byAgent.data ?? []).length === 0 ? (
             <p className="text-14 text-muted-foreground">Расходов пока нет.</p>
           ) : (
             <ul className="divide-y divide-border">
-              {(byModel.data ?? []).map((row) => (
+              {(byAgent.data ?? []).map((row) => (
                 <li key={row.key} className="flex items-center justify-between gap-3 py-2.5">
                   <div className="min-w-0">
-                    <p className="truncate font-caption text-12 text-foreground">{row.key}</p>
+                    <p className="truncate text-14 text-foreground">{row.label}</p>
                     <p className="text-12 text-muted-foreground">
                       {row.calls} вызовов · {formatTokens(row.input_tokens)} вх /{" "}
                       {formatTokens(row.output_tokens)} вых
@@ -421,6 +444,110 @@ function BillingContent() {
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+/**
+ * Личный баланс пользователя.
+ *
+ * Показывается только когда на нём что-то есть или что-то было: пустой блок
+ * с нулём объяснял бы сущность, с которой большинство никогда не столкнётся.
+ */
+function PersonalBalanceCard({
+  amountRub,
+  entries,
+  companyName,
+  canTransfer,
+  pending,
+  onTransfer,
+}: {
+  amountRub: number;
+  entries: PersonalBalanceEntry[];
+  companyName: string;
+  canTransfer: boolean;
+  pending: boolean;
+  onTransfer: (amountRub: number) => void;
+}) {
+  const [amount, setAmount] = useState(String(amountRub));
+  const value = Number(amount);
+  const canSubmit = canTransfer && Number.isFinite(value) && value > 0 && value <= amountRub;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Личный баланс</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <p className="font-heading text-24 font-bold uppercase tracking-[-0.01em] text-foreground">
+              {formatRub(amountRub)}
+            </p>
+            <p className="mt-1 text-12 text-muted-foreground">
+              Сюда попадают остатки удалённых компаний. Работу агентов личный баланс
+              не оплачивает — переведите деньги на баланс компании.
+            </p>
+          </div>
+          <ArrowRightLeft className="h-4 w-4 shrink-0 text-muted-foreground" />
+        </div>
+
+        {amountRub > 0 ? (
+          canTransfer ? (
+            <div className="flex flex-wrap items-end gap-2 border-t border-border pt-4">
+              <div className="min-w-[160px]">
+                <Label htmlFor="transfer-amount">Перевести, ₽</Label>
+                <Input
+                  id="transfer-amount"
+                  type="number"
+                  min="1"
+                  max={amountRub}
+                  step="100"
+                  value={amount}
+                  onChange={(event) => setAmount(event.target.value)}
+                />
+              </div>
+              <Button disabled={!canSubmit || pending} onClick={() => onTransfer(value)}>
+                {pending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <ArrowRightLeft className="h-4 w-4" />
+                )}
+                На баланс «{companyName}»
+              </Button>
+            </div>
+          ) : (
+            <p className="border-t border-border pt-4 text-14 text-muted-foreground">
+              Переводить деньги на баланс этой компании могут её владелец
+              и администраторы.
+            </p>
+          )
+        ) : null}
+
+        {entries.length > 0 ? (
+          <ul className="divide-y divide-border border-t border-border">
+            {entries.map((entry) => (
+              <li key={entry.id} className="flex items-center justify-between gap-3 py-2.5">
+                <div className="min-w-0">
+                  <p className="truncate text-14 text-foreground">{entry.description}</p>
+                  <p className="text-12 text-muted-foreground">
+                    {formatDateTime(entry.created_at)}
+                  </p>
+                </div>
+                <span
+                  className={cn(
+                    "shrink-0 text-14 font-medium",
+                    entry.amount_rub < 0 ? "text-muted-foreground" : "text-foreground",
+                  )}
+                >
+                  {entry.amount_rub > 0 ? "+" : ""}
+                  {formatRub(entry.amount_rub)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </CardContent>
+    </Card>
   );
 }
 

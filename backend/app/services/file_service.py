@@ -116,6 +116,10 @@ class FileService:
             stored.object_key, filename=stored.filename
         )
 
+    async def read(self, stored: StoredFile) -> bytes:
+        """Содержимое файла. Нужно там, где байты отдаёт сам API, а не ссылка."""
+        return await self._storage.download(stored.object_key)
+
     async def delete(self, stored: StoredFile) -> None:
         """Удаляет файл из хранилища и из БД."""
         await self._storage.delete(stored.object_key)

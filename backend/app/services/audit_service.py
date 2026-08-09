@@ -26,6 +26,7 @@ class AuditAction:
 
     company_created = "company.created"
     company_updated = "company.updated"
+    company_deleted = "company.deleted"
     member_invited = "company.member_invited"
     member_role_changed = "company.member_role_changed"
     member_removed = "company.member_removed"
@@ -33,6 +34,7 @@ class AuditAction:
     project_created = "project.created"
     project_updated = "project.updated"
     project_archived = "project.archived"
+    project_deleted = "project.deleted"
 
     message_sent = "chat.message_sent"
     run_started = "run.started"
@@ -40,6 +42,7 @@ class AuditAction:
 
     balance_topup_started = "billing.topup_started"
     balance_credited = "billing.balance_credited"
+    balance_transferred = "billing.balance_transferred"
 
     file_uploaded = "file.uploaded"
     file_downloaded = "file.downloaded"

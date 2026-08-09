@@ -34,6 +34,8 @@ export interface Company {
 export interface CompanyWithRole {
   company: Company;
   role: CompanyRole;
+  /** Владелец компании — только он может её удалить. */
+  is_owner: boolean;
 }
 
 export interface Member {
@@ -175,12 +177,14 @@ export interface Balance {
   usd_rub_rate: number;
 }
 
-/** Один вызов: какая модель, сколько токенов и по какой цене. */
+/** Один вызов: какой агент работал, сколько токенов и по какой цене. */
 export interface UsageRecord {
   id: string;
   kind: "llm" | "embedding" | "tool";
   resource_key: string;
   agent_key: string | null;
+  /** Название агента для интерфейса — вместо системного ключа. */
+  agent_name: string | null;
   run_id: string | null;
   project_id: string | null;
   input_tokens: number;
@@ -212,6 +216,8 @@ export interface UsageSummary {
 
 export interface UsageBreakdown {
   key: string;
+  /** Человекочитаемое имя: название агента или идентификатор модели. */
+  label: string;
   calls: number;
   input_tokens: number;
   output_tokens: number;
@@ -219,15 +225,55 @@ export interface UsageBreakdown {
   cost_rub: number;
 }
 
+export type BalanceEntryKind =
+  | "topup"
+  | "charge"
+  | "refund"
+  | "adjustment"
+  | "welcome"
+  | "transfer_in"
+  | "transfer_out";
+
 export interface BalanceEntry {
   id: string;
-  kind: "topup" | "charge" | "refund" | "adjustment";
+  kind: BalanceEntryKind;
   amount_rub: number;
   balance_after_rub: number;
   description: string;
   run_id: string | null;
   payment_id: string | null;
   created_at: string;
+}
+
+/**
+ * Личный баланс пользователя.
+ *
+ * На него попадают остатки удалённых компаний; работу агентов он не
+ * оплачивает — деньги переводятся на баланс конкретной компании.
+ */
+export interface PersonalBalanceEntry {
+  id: string;
+  kind: BalanceEntryKind;
+  amount_rub: number;
+  balance_after_rub: number;
+  description: string;
+  created_at: string;
+}
+
+export interface PersonalBalance {
+  amount_rub: number;
+  entries: PersonalBalanceEntry[];
+}
+
+export interface TransferResult {
+  amount_rub: number;
+  personal_balance_rub: number;
+  company_balance_rub: number;
+}
+
+export interface CompanyDeleted {
+  transferred_rub: number;
+  message: string;
 }
 
 export type PaymentStatus = "pending" | "waiting_for_capture" | "succeeded" | "canceled";
@@ -367,6 +413,11 @@ export interface AdminAgent {
   category: string;
   system_prompt: string;
   capabilities: string[];
+  /** Аватарка анфас; путь к маршруту API или внешний адрес. */
+  avatar_url: string | null;
+  /** Аватарка для состояния работы агента. */
+  avatar_thinking_url: string | null;
+  accent_color: string | null;
   model_id: string | null;
   temperature: number;
   max_output_tokens: number;

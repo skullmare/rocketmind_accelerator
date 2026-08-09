@@ -31,13 +31,16 @@ class BalanceOut(BaseModel):
 
 
 class UsageRecordOut(APIModel):
-    """Один вызов: какая модель, сколько токенов и по какой цене."""
+    """Один вызов: какой агент работал, сколько токенов и по какой цене."""
 
     id: uuid.UUID
     kind: str
     #: Идентификатор модели OpenRouter (или ключ инструмента).
     resource_key: str
     agent_key: str | None = None
+    #: Название агента для интерфейса. Системный ключ пользователю не нужен:
+    #: он видит команду по именам, а не по внутренним идентификаторам.
+    agent_name: str | None = None
     run_id: uuid.UUID | None = None
     project_id: uuid.UUID | None = None
     input_tokens: int
@@ -81,6 +84,8 @@ class UsageBreakdownOut(BaseModel):
     """Строка разбивки расходов — по агенту или по модели."""
 
     key: str
+    #: Человекочитаемое имя: название агента или идентификатор модели.
+    label: str
     calls: int
     input_tokens: int
     output_tokens: int
@@ -103,6 +108,42 @@ class BalanceEntryOut(APIModel):
     @field_serializer("amount_rub", "balance_after_rub")
     def _serialize_money(self, value: Decimal) -> float:
         return round(float(value), 4)
+
+
+class PersonalBalanceEntryOut(APIModel):
+    """Движение по личному балансу пользователя."""
+
+    id: uuid.UUID
+    kind: str
+    amount_rub: Decimal
+    balance_after_rub: Decimal
+    description: str
+    created_at: datetime
+
+    @field_serializer("amount_rub", "balance_after_rub")
+    def _serialize_money(self, value: Decimal) -> float:
+        return round(float(value), 2)
+
+
+class PersonalBalanceOut(BaseModel):
+    """Личный баланс пользователя вместе с журналом движений."""
+
+    amount_rub: float
+    entries: list[PersonalBalanceEntryOut]
+
+
+class TransferIn(BaseModel):
+    """Перевод с личного баланса на баланс компании."""
+
+    amount_rub: Decimal = Field(gt=0, le=1_000_000)
+
+
+class TransferOut(BaseModel):
+    """Итог перевода: сколько ушло и что осталось с обеих сторон."""
+
+    amount_rub: float
+    personal_balance_rub: float
+    company_balance_rub: float
 
 
 class TopUpIn(BaseModel):

@@ -89,6 +89,50 @@ class BalanceEntry(UUIDPrimaryKeyMixin, Base):
     )
 
 
+class UserBalance(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Личный рублёвый баланс пользователя.
+
+    Нужен там, где деньги пережили компанию: при удалении компании остаток
+    нельзя ни сжечь, ни вернуть платежом — он переходит владельцу и оттуда
+    может уйти на баланс любой другой его компании.
+    """
+
+    __tablename__ = "user_balances"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        unique=True,
+        index=True,
+    )
+    amount_rub: Mapped[Decimal] = mapped_column(MONEY, default=Decimal("0"), nullable=False)
+
+
+class UserBalanceEntry(UUIDPrimaryKeyMixin, Base):
+    """Движение по личному балансу пользователя.
+
+    Компания здесь названа текстом, а не внешним ключом: движение приходит
+    как раз в момент её удаления, и ссылка всё равно осталась бы битой,
+    а журнал должен оставаться неизменяемым.
+    """
+
+    __tablename__ = "user_balance_entries"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(
+        String(32), default=BalanceEntryKind.transfer_in, nullable=False
+    )
+    #: Сумма со знаком: зачисление положительное, списание отрицательное.
+    amount_rub: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
+    balance_after_rub: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
+    description: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
+
+
 class Payment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """Пополнение баланса через ЮKassa.
 

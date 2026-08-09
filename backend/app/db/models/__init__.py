@@ -18,6 +18,8 @@ from app.db.models.billing import (
     CompanyBalance,
     Payment,
     UsageRecord,
+    UserBalance,
+    UserBalanceEntry,
 )
 from app.db.models.conversation import (
     ConversationSummary,
@@ -90,5 +92,7 @@ __all__ = [
     "UsageKind",
     "UsageRecord",
     "User",
+    "UserBalance",
+    "UserBalanceEntry",
     "UserSession",
 ]

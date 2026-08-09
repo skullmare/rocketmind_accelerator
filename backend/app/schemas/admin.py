@@ -133,8 +133,8 @@ class AgentIn(BaseModel):
     system_prompt: str = Field(min_length=10, max_length=40_000)
     capabilities: list[str] = Field(default_factory=list, max_length=20)
     output_contract: dict[str, Any] = Field(default_factory=dict)
-    avatar_url: str | None = Field(default=None, max_length=1024)
-    avatar_thinking_url: str | None = Field(default=None, max_length=1024)
+    # Аватарок здесь нет: их загружают отдельным маршрутом
+    # `POST /admin/agents/{id}/avatar/{variant}`, а не строкой с адресом.
     accent_color: str | None = Field(default=None, max_length=16)
     model_id: uuid.UUID | None = None
     temperature: float = Field(default=0.4, ge=0, le=2)
@@ -158,8 +158,6 @@ class AgentUpdateIn(BaseModel):
     system_prompt: str | None = Field(default=None, max_length=40_000)
     capabilities: list[str] | None = Field(default=None, max_length=20)
     output_contract: dict[str, Any] | None = None
-    avatar_url: str | None = Field(default=None, max_length=1024)
-    avatar_thinking_url: str | None = Field(default=None, max_length=1024)
     accent_color: str | None = Field(default=None, max_length=16)
     model_id: uuid.UUID | None = None
     temperature: float | None = Field(default=None, ge=0, le=2)

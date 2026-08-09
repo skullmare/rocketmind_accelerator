@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from enum import StrEnum
 from functools import lru_cache
 from typing import Annotated
@@ -103,6 +104,10 @@ class Settings(BaseSettings):
     # обновление курса сделало бы стоимость одной и той же работы разной
     # в течение дня и непредсказуемой для пользователя.
     usd_rub_rate: float = 100.0
+    # Приветственное начисление новой компании. Без него первый же ход
+    # онбординга упирался бы в нулевой баланс: пользователь не может
+    # ни попробовать продукт, ни понять, за что платит.
+    welcome_balance_rub: Decimal = Decimal("100")
     yookassa_shop_id: str = ""
     yookassa_secret_key: str = ""
     #: Куда ЮKassa возвращает пользователя после оплаты.

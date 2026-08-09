@@ -133,6 +133,33 @@ class BalanceService:
         await self._session.flush()
         return balance.amount_rub
 
+    async def drain(self, company_id: UUID, *, description: str) -> Decimal:
+        """Списывает весь положительный остаток и возвращает снятую сумму.
+
+        Используется при удалении компании: деньги не сгорают, а переходят
+        владельцу. Отрицательный остаток (перерасход на последнем вызове)
+        не переносится — предъявлять его владельцу лично не за что.
+        """
+        balance = await self._get_or_create(company_id, for_update=True)
+        amount = quantize_rub(balance.amount_rub)
+        if amount <= ZERO:
+            return ZERO
+
+        balance.amount_rub = ZERO
+        self._session.add(
+            BalanceEntry(
+                company_id=company_id,
+                kind=BalanceEntryKind.transfer_out,
+                amount_rub=-amount,
+                balance_after_rub=ZERO,
+                description=description[:500],
+                created_at=datetime.now(UTC),
+            )
+        )
+        await self._session.flush()
+        log.info("balance_drained", company_id=str(company_id), amount_rub=str(amount))
+        return amount
+
     async def entries(
         self, company_id: UUID, *, limit: int = 50, offset: int = 0
     ) -> list[BalanceEntry]:
