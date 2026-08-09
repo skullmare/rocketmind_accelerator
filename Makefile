@@ -17,7 +17,7 @@ help: ## Показать список команд
 
 setup: ## Настроить окружение разработки (.env)
 	@test -f .env || (cp .env.development.example .env && \
-		echo "Создан .env — заполните OPENROUTER_API_KEY")
+		echo "Создан .env — заполните ROUTERAI_API_KEY")
 
 setup-prod: ## Настроить окружение production (.env.production)
 	@test -f .env.production || (cp .env.production.example .env.production && \

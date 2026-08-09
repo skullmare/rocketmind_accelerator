@@ -64,7 +64,7 @@ class ConversationService:
             )
 
         await self._assert_no_active_run(project.id)
-        budget_usd = await self._usage.assert_can_start_run(project.company_id)
+        budget_rub = await self._usage.assert_can_start_run(project.company_id)
 
         position = await self._next_position(project.id)
         user_message = Message(
@@ -88,7 +88,7 @@ class ConversationService:
             title=text[:300] or "Работа с файлами",
             user_input=text,
             status=RunStatus.queued,
-            budget={"max_cost_usd": budget_usd},
+            budget={"max_cost_rub": budget_rub},
         )
         self._session.add(run)
         await self._session.flush()

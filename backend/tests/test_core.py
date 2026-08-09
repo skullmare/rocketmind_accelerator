@@ -128,7 +128,7 @@ def test_cost_accumulator_sums_calls() -> None:
     pricing = ModelPricing(input_per_1m=1.0, output_per_1m=2.0)
     accumulator.add(Usage(input_tokens=500_000, output_tokens=500_000), pricing)
     accumulator.add(Usage(input_tokens=500_000, output_tokens=500_000), pricing)
-    assert accumulator.cost_usd == pytest.approx(3.0)
+    assert accumulator.cost_rub == pytest.approx(3.0)
     assert accumulator.input_tokens == 1_000_000
 
 
@@ -208,7 +208,7 @@ def test_default_model_is_inexpensive() -> None:
 
 
 def test_single_provider_key_covers_all_ai() -> None:
-    """Языковые модели и эмбеддинги идут через один провайдер — OpenRouter.
+    """Языковые модели и эмбеддинги идут через один провайдер — RouterAI.
 
     Отдельных ключей и адресов для эмбеддингов быть не должно: их наличие
     означало бы вторую точку конфигурации для того же самого сервиса.
@@ -235,18 +235,18 @@ def test_embedding_dimensions_match_database_column() -> None:
 def test_provider_reported_cost_wins() -> None:
     """Фактическая стоимость от провайдера важнее расчёта по прайс-листу.
 
-    Иначе итог в системе расходится со счётом OpenRouter: прайс-лист не знает
+    Иначе итог в системе расходится со счётом RouterAI: прайс-лист не знает
     про кэширование промпта и актуальные цены.
     """
     accumulator = CostAccumulator()
     pricing = ModelPricing(input_per_1m=100.0, output_per_1m=100.0)
 
     spent = accumulator.add(
-        Usage(input_tokens=1_000_000, output_tokens=1_000_000, cost_usd=0.0123), pricing
+        Usage(input_tokens=1_000_000, output_tokens=1_000_000, cost_rub=0.0123), pricing
     )
 
     assert spent == pytest.approx(0.0123)
-    assert accumulator.cost_usd == pytest.approx(0.0123)
+    assert accumulator.cost_rub == pytest.approx(0.0123)
 
 
 def test_pricelist_used_when_provider_is_silent() -> None:
@@ -258,15 +258,14 @@ def test_pricelist_used_when_provider_is_silent() -> None:
     assert spent == pytest.approx(4.0)
 
 
-def test_usage_parsing_reads_actual_cost() -> None:
-    """Адаптер OpenRouter забирает фактическую стоимость из ответа."""
-    from app.ai.providers.openrouter import parse_usage
+def test_usage_parsing_reads_openai_style_counters() -> None:
+    """OpenAI-совместимый ответ: prompt_tokens / completion_tokens."""
+    from app.ai.providers.routerai import parse_usage
 
     usage = parse_usage(
         {
             "prompt_tokens": 1200,
             "completion_tokens": 300,
-            "cost": 0.00042,
             "prompt_tokens_details": {"cached_tokens": 800},
         }
     )
@@ -274,13 +273,36 @@ def test_usage_parsing_reads_actual_cost() -> None:
     assert usage.input_tokens == 1200
     assert usage.output_tokens == 300
     assert usage.cached_input_tokens == 800
-    assert usage.cost_usd == pytest.approx(0.00042)
+
+
+def test_usage_parsing_reads_routerai_style_counters() -> None:
+    """RouterAI документирует счётчики как input_tokens / output_tokens.
+
+    Какое из двух написаний придёт, зависит от модели и апстрим-провайдера,
+    поэтому адаптер обязан понимать оба: иначе часть вызовов уехала бы
+    в биллинг с нулевым потреблением.
+    """
+    from app.ai.providers.routerai import parse_usage
+
+    usage = parse_usage(
+        {
+            "input_tokens": 1200,
+            "output_tokens": 300,
+            "total_tokens": 1500,
+            "input_tokens_details": {"cached_tokens": 800},
+        }
+    )
+
+    assert usage.input_tokens == 1200
+    assert usage.output_tokens == 300
+    assert usage.cached_input_tokens == 800
 
 
 def test_usage_parsing_without_cost() -> None:
-    from app.ai.providers.openrouter import parse_usage
+    """Стоимость RouterAI в ответе не возвращает — её считает прайс-лист."""
+    from app.ai.providers.routerai import parse_usage
 
-    assert parse_usage({"prompt_tokens": 10, "completion_tokens": 5}).cost_usd is None
+    assert parse_usage({"prompt_tokens": 10, "completion_tokens": 5}).cost_rub is None
     assert parse_usage(None).total == 0
 
 
@@ -299,10 +321,10 @@ def test_slugify_transliterates_cyrillic() -> None:
 # --- Веб-поиск --------------------------------------------------------------
 
 
-def test_web_search_reads_openrouter_annotations() -> None:
-    """Источники берутся из annotations — единого формата OpenRouter.
+def test_web_search_reads_provider_annotations() -> None:
+    """Источники берутся из annotations — единого формата RouterAI.
 
-    OpenRouter приводит цитаты всех поисковых моделей к этому виду, поэтому
+    RouterAI приводит цитаты всех поисковых моделей к этому виду, поэтому
     разбор не зависит от того, какая модель обслужила запрос.
     """
     from app.ai.tools.web_search import extract_sources
@@ -344,8 +366,8 @@ def test_web_search_deduplicates_sources() -> None:
     assert len(sources) == 1
 
 
-def test_web_search_model_goes_through_openrouter() -> None:
-    """Отдельного ключа Perplexity быть не должно: поиск идёт через OpenRouter."""
+def test_web_search_model_goes_through_routerai() -> None:
+    """Отдельного ключа Perplexity быть не должно: поиск идёт через RouterAI."""
     fields = set(Settings.model_fields)
     assert {"perplexity_api_key", "perplexity_base_url", "perplexity_model"} & fields == set()
     assert Settings().web_search_model == "perplexity/sonar"

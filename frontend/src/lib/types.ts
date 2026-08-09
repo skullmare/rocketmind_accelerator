@@ -128,7 +128,7 @@ export interface Message {
   timeline: TimelineNode[];
   meta: {
     agents_used?: string[];
-    cost_usd?: number;
+    cost_rub?: number;
     iterations?: number;
   };
   run_id: string | null;
@@ -151,7 +151,7 @@ export interface Run {
   title: string;
   status: RunStatus;
   plan: { items?: PlanItem[] };
-  cost_usd: number;
+  cost_rub: number;
   error_message: string | null;
   started_at: string | null;
   finished_at: string | null;
@@ -172,7 +172,7 @@ export interface RunStep {
   status: "pending" | "running" | "completed" | "failed" | "skipped";
   summary: string | null;
   wave: number;
-  cost_usd: number;
+  cost_rub: number;
   started_at: string | null;
   finished_at: string | null;
 }
@@ -209,8 +209,6 @@ export interface Balance {
   amount_rub: number;
   total_topped_up_rub: number;
   total_spent_rub: number;
-  /** Курс, по которому стоимость моделей переводится в рубли. */
-  usd_rub_rate: number;
 }
 
 /** Один вызов: какой агент работал, сколько токенов и по какой цене. */
@@ -227,9 +225,7 @@ export interface UsageRecord {
   output_tokens: number;
   input_price_per_1m: number;
   output_price_per_1m: number;
-  cost_usd: number;
   cost_rub: number;
-  usd_rub_rate: number;
   created_at: string;
 }
 
@@ -244,7 +240,6 @@ export interface UsageSummary {
   calls: number;
   input_tokens: number;
   output_tokens: number;
-  cost_usd: number;
   cost_rub: number;
   runs: number;
   messages: number;
@@ -257,7 +252,6 @@ export interface UsageBreakdown {
   calls: number;
   input_tokens: number;
   output_tokens: number;
-  cost_usd: number;
   cost_rub: number;
 }
 
@@ -483,7 +477,7 @@ export interface AdminModel {
 }
 
 /**
- * Модель каталога OpenRouter. Форма добавления моделей убрана: список и цены
+ * Модель каталога RouterAI. Форма добавления моделей убрана: список и цены
  * приходят от провайдера, администратор только подключает нужные.
  */
 export interface CatalogModel {
@@ -509,7 +503,7 @@ export interface AdminTool {
   is_active: boolean;
   timeout_seconds: number;
   max_calls_per_run: number;
-  cost_per_call_usd: number;
+  cost_per_call_rub: number;
 }
 
 /** База знаний в админ-панели. */

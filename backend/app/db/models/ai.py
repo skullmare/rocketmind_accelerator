@@ -40,7 +40,7 @@ class AIModel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         UniqueConstraint("provider", "model_key", name="uq_ai_models_provider_model_key"),
     )
 
-    provider: Mapped[str] = mapped_column(String(64), default="openrouter", nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), default="routerai", nullable=False)
     model_key: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
     display_name: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
@@ -75,7 +75,7 @@ class Tool(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     timeout_seconds: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
     max_calls_per_run: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
     # Оценка стоимости одного вызова — учитывается в бюджете запуска.
-    cost_per_call_usd: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    cost_per_call_rub: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
 
 
 class Agent(UUIDPrimaryKeyMixin, TimestampMixin, Base):

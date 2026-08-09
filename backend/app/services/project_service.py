@@ -120,10 +120,10 @@ class ProjectService:
             select(func.count(Run.id)).where(Run.project_id == project_id)
         )
         cost = await self._session.scalar(
-            select(func.coalesce(func.sum(Run.cost_usd), 0.0)).where(Run.project_id == project_id)
+            select(func.coalesce(func.sum(Run.cost_rub), 0.0)).where(Run.project_id == project_id)
         )
         return {
             "messages": int(messages or 0),
             "runs": int(runs or 0),
-            "cost_usd": round(float(cost or 0.0), 4),
+            "cost_rub": round(float(cost or 0.0), 4),
         }

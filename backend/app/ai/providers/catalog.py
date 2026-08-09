@@ -1,9 +1,12 @@
-"""Каталог моделей OpenRouter.
+"""Каталог моделей RouterAI.
 
 Список моделей и их цены публикует сам провайдер, поэтому вести их вручную
 незачем: администратор выбирает модель из каталога, а цены приезжают вместе
 с ней. Так прайс в системе не расходится с прайсом, по которому выставляет
-счёт OpenRouter.
+счёт RouterAI.
+
+Цены RouterAI публикует **в рублях** — в той же валюте, в которой ведётся
+баланс компании, поэтому пересчёт по курсу нигде не нужен.
 
 Каталог фильтруется: агенту нужна модель, которая принимает и возвращает
 текст **и умеет вызывать инструменты**. Модели эмбеддингов, генерации
@@ -28,15 +31,26 @@ log = get_logger(__name__)
 CATALOG_TIMEOUT_SECONDS = 30.0
 #: Сколько каталог живёт в кэше: список моделей меняется днями, а не минутами.
 CATALOG_TTL_SECONDS = 3600
-CATALOG_CACHE_KEY = "openrouter:models:agent-capable"
+CATALOG_CACHE_KEY = "routerai:models:agent-capable"
 
 #: Параметр, наличие которого означает поддержку вызова инструментов.
 TOOLS_PARAMETER = "tools"
 
+#: Потолок ответа модели, когда провайдер его не публикует. RouterAI
+#: возвращает только размер контекста, а просить у модели больше 8k токенов
+#: за один вызов система всё равно не умеет.
+DEFAULT_MAX_OUTPUT_TOKENS = 8_192
+
+#: Размер контекста, когда провайдер его не указал.
+DEFAULT_CONTEXT_WINDOW = 128_000
+
 
 @dataclass(frozen=True, slots=True)
 class CatalogModel:
-    """Модель из каталога провайдера, пригодная для агента."""
+    """Модель из каталога провайдера, пригодная для агента.
+
+    Цены — рублёвые, за 1M токенов.
+    """
 
     model_key: str
     display_name: str
@@ -66,8 +80,8 @@ class CatalogModel:
         return cls(**data)
 
 
-class OpenRouterCatalog:
-    """Чтение каталога моделей OpenRouter с кэшем в Redis."""
+class RouterAICatalog:
+    """Чтение каталога моделей RouterAI с кэшем в Redis."""
 
     def __init__(self, *, api_key: str, base_url: str, redis: Any | None = None) -> None:
         self._api_key = api_key
@@ -106,12 +120,12 @@ class OpenRouterCatalog:
         try:
             response = await client.get("/models")
         except httpx.HTTPError as exc:
-            raise ExternalServiceError("Не удалось получить каталог моделей OpenRouter") from exc
+            raise ExternalServiceError("Не удалось получить каталог моделей RouterAI") from exc
         finally:
             await client.aclose()
 
         if response.status_code >= 400:
-            log.error("openrouter_catalog_error", status=response.status_code)
+            log.error("routerai_catalog_error", status=response.status_code)
             raise ExternalServiceError(f"Каталог моделей вернул ошибку {response.status_code}")
         return list((response.json() or {}).get("data") or [])
 
@@ -172,13 +186,13 @@ def is_agent_capable(raw: dict[str, Any]) -> bool:
 def parse_catalog_model(raw: dict[str, Any]) -> CatalogModel:
     """Переводит запись каталога в доменный объект.
 
-    Цены OpenRouter отдаёт за один токен строкой — приводим их к принятому
-    в системе виду «за 1M токенов».
+    Цены RouterAI отдаёт в рублях за один токен — приводим их к принятому
+    в системе виду «за 1M токенов». Потолок ответа провайдер не публикует,
+    поэтому он выводится из размера контекста.
     """
     pricing = raw.get("pricing") or {}
-    top_provider = raw.get("top_provider") or {}
     supported = set(raw.get("supported_parameters") or [])
-    context = int(raw.get("context_length") or top_provider.get("context_length") or 128_000)
+    context = int(raw.get("context_length") or DEFAULT_CONTEXT_WINDOW)
 
     return CatalogModel(
         model_key=str(raw["id"]),
@@ -187,15 +201,18 @@ def parse_catalog_model(raw: dict[str, Any]) -> CatalogModel:
         input_price_per_1m=_price_per_1m(pricing.get("prompt")),
         output_price_per_1m=_price_per_1m(pricing.get("completion")),
         context_window=context,
-        max_output_tokens=int(top_provider.get("max_completion_tokens") or 0)
-        or min(context, 8_192),
+        max_output_tokens=min(context, DEFAULT_MAX_OUTPUT_TOKENS),
         supports_tools=TOOLS_PARAMETER in supported,
         supports_json_mode="response_format" in supported,
     )
 
 
 def _price_per_1m(value: object) -> float:
-    """Цена за 1M токенов из цены за токен. Неизвестная цена трактуется как 0."""
+    """Цена за 1M токенов из цены за токен. Неизвестная цена трактуется как 0.
+
+    Значение приводится через строку: RouterAI отдаёт цену числом, но
+    строковая запись прайса тоже встречается, а `float(str(...))` понимает обе.
+    """
     try:
         return round(float(str(value)) * 1_000_000, 6)
     except (TypeError, ValueError):

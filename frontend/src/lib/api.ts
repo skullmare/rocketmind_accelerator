@@ -281,7 +281,7 @@ export const api = {
     remove: (projectId: string) =>
       request<{ ok: boolean }>(`/projects/${projectId}`, { method: "DELETE" }),
     stats: (projectId: string) =>
-      request<{ messages: number; runs: number; cost_usd: number }>(
+      request<{ messages: number; runs: number; cost_rub: number }>(
         `/projects/${projectId}/stats`,
       ),
     files: (projectId: string) => request<StoredFile[]>(`/projects/${projectId}/files`),
@@ -376,7 +376,7 @@ export const api = {
     updateTool: (toolId: string, payload: Record<string, unknown>) =>
       request<AdminTool>(`/admin/tools/${toolId}`, { method: "PATCH", body: payload }),
     models: () => request<AdminModel[]>("/admin/models"),
-    /** Каталог OpenRouter, отфильтрованный до моделей, пригодных для агентов. */
+    /** Каталог RouterAI, отфильтрованный до моделей, пригодных для агентов. */
     modelCatalog: (params: { query?: string; refresh?: boolean } = {}) => {
       const search = new URLSearchParams();
       if (params.query) search.set("query", params.query);
@@ -473,7 +473,7 @@ export const api = {
         companies: number;
         projects: number;
         runs_last_30d: number;
-        cost_last_30d_usd: number;
+        cost_last_30d_rub: number;
         active_agents: number;
         active_tools: number;
       }>("/admin/stats"),

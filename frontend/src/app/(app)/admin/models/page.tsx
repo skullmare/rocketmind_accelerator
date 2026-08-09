@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Модели: подключение из каталога OpenRouter.
+ * Модели: подключение из каталога RouterAI.
  *
  * Формы добавления модели здесь нет намеренно. Список моделей и их цены
  * публикует провайдер, поэтому вводить их руками — только повод ошибиться
@@ -34,7 +34,7 @@ import { api } from "@/lib/api";
 
 /** Цена за 1M токенов: вход / выход. */
 function priceLabel(input: number, output: number): string {
-  const format = (value: number) => (value > 0 ? `$${value.toFixed(2)}` : "бесплатно");
+  const format = (value: number) => (value > 0 ? `${value.toFixed(2)} ₽` : "бесплатно");
   return `${format(input)} / ${format(output)} за 1M токенов`;
 }
 
@@ -117,7 +117,7 @@ export default function AdminModelsPage() {
             className="shrink-0"
             onClick={() => syncPrices.mutate()}
             disabled={syncPrices.isPending}
-            title="Перечитать цены из каталога OpenRouter"
+            title="Перечитать цены из каталога RouterAI"
           >
             {syncPrices.isPending ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -196,7 +196,7 @@ export default function AdminModelsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Каталог OpenRouter</CardTitle>
+          <CardTitle>Каталог RouterAI</CardTitle>
           <CardDescription>
             Только модели, пригодные для агентов: текст на входе и выходе плюс
             поддержка вызова инструментов. Цены приходят из каталога.
@@ -222,7 +222,7 @@ export default function AdminModelsPage() {
           ) : catalog.isError ? (
             <div className="space-y-3 py-6 text-center">
               <p className="text-14 text-muted-foreground">
-                Каталог недоступен: проверьте OPENROUTER_API_KEY и связь с провайдером.
+                Каталог недоступен: проверьте ROUTERAI_API_KEY и связь с провайдером.
               </p>
               <Button size="sm" variant="outline" onClick={() => void catalog.refetch()}>
                 <RefreshCw className="h-3.5 w-3.5" />

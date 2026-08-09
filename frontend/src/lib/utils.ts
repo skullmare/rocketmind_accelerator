@@ -53,10 +53,10 @@ export function formatDuration(seconds: number): string {
   return `${minutes} мин ${Math.round(seconds % 60)} с`;
 }
 
-/** Стоимость в долларах с разумной точностью. */
-export function formatCost(usd: number): string {
-  if (usd < 0.01) return "< $0.01";
-  return `$${usd.toFixed(2)}`;
+/** Стоимость в рублях с разумной точностью. */
+export function formatCost(rub: number): string {
+  if (rub < 0.01) return "< 0,01 ₽";
+  return `${rub.toFixed(2)} ₽`;
 }
 
 /**

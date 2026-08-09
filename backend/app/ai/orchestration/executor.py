@@ -165,7 +165,7 @@ class PlanExecutor:
                 tool_call_limits=loaded.tool_call_limits,
             )
 
-            cost_before = self._gateway.usage.cost_usd
+            cost_before = self._gateway.usage.cost_rub
             try:
                 outcome = await runtime.run(
                     definition,
@@ -199,7 +199,7 @@ class PlanExecutor:
                 raise
 
             duration = round(time.monotonic() - started, 2)
-            spent = self._gateway.usage.cost_usd - cost_before
+            spent = self._gateway.usage.cost_rub - cost_before
             self._budget.register_cost(spent)
             self._memory.add(outcome)
 
@@ -210,7 +210,7 @@ class PlanExecutor:
                 "data": outcome.data,
             }
             record.summary = outcome.summary
-            record.cost_usd = round(spent, 6)
+            record.cost_rub = round(spent, 6)
             record.finished_at = datetime.now(UTC)
             await self._session.flush()
 

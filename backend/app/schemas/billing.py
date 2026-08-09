@@ -1,8 +1,8 @@
 """DTO биллинга: баланс, потребление, платежи.
 
 Все денежные величины уходят наружу числами с фиксированным округлением:
-рубли — до копеек, доллары — до шести знаков (стоимость одного вызова модели
-бывает меньше цента, и округление до центов показало бы ноль).
+итоговые суммы — до копеек, стоимость отдельного вызова — до долей копейки
+(один вызов модели бывает дешевле копейки, и округление показало бы ноль).
 """
 
 from __future__ import annotations
@@ -26,8 +26,6 @@ class BalanceOut(BaseModel):
     amount_rub: float
     total_topped_up_rub: float
     total_spent_rub: float
-    #: Текущий курс перевода стоимости моделей в рубли.
-    usd_rub_rate: float
 
 
 class UsageRecordOut(APIModel):
@@ -35,7 +33,7 @@ class UsageRecordOut(APIModel):
 
     id: uuid.UUID
     kind: str
-    #: Идентификатор модели OpenRouter (или ключ инструмента).
+    #: Идентификатор модели RouterAI (или ключ инструмента).
     resource_key: str
     agent_key: str | None = None
     #: Название агента для интерфейса. Системный ключ пользователю не нужен:
@@ -47,9 +45,7 @@ class UsageRecordOut(APIModel):
     output_tokens: int
     input_price_per_1m: float
     output_price_per_1m: float
-    cost_usd: float
     cost_rub: Decimal
-    usd_rub_rate: float
     created_at: datetime
 
     @field_serializer("cost_rub")
@@ -74,7 +70,6 @@ class UsageSummaryOut(BaseModel):
     calls: int
     input_tokens: int
     output_tokens: int
-    cost_usd: float
     cost_rub: float
     runs: int
     messages: int
@@ -89,7 +84,6 @@ class UsageBreakdownOut(BaseModel):
     calls: int
     input_tokens: int
     output_tokens: int
-    cost_usd: float
     cost_rub: float
 
 

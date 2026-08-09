@@ -32,7 +32,7 @@ export interface StreamState {
   /** Текущая фраза о том, чем занята система. */
   statusLine: string;
   error: string | null;
-  costUsd: number;
+  costRub: number;
   connected: boolean;
 }
 
@@ -46,7 +46,7 @@ const INITIAL_STATE: InternalState = {
   messageId: null,
   statusLine: "",
   error: null,
-  costUsd: 0,
+  costRub: 0,
   connected: false,
   fold: EMPTY_TIMELINE,
 };
@@ -79,7 +79,7 @@ function reduce(state: InternalState, event: RunEvent): InternalState {
     case "message_completed":
       return {
         ...next,
-        costUsd: (event.payload.cost_usd as number | undefined) ?? next.costUsd,
+        costRub: (event.payload.cost_rub as number | undefined) ?? next.costRub,
         statusLine: "",
       };
 

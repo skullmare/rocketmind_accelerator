@@ -29,7 +29,7 @@ backend/app/
 │   └── v1/routes/          HTTP-слой
 ├── services/               бизнес-логика (юз-кейсы)
 ├── ai/
-│   ├── providers/          абстракция LLM + OpenRouter
+│   ├── providers/          абстракция LLM + RouterAI
 │   ├── llm/                шлюз: retry, circuit breaker, стоимость
 │   ├── agents/             рантайм агентов, память, guardrails, каталог
 │   ├── tools/              инструменты агентов
@@ -72,7 +72,7 @@ routes → services → {models, ai, storage, knowledge, billing}
 | `projects` | Проекты = чаты | `name`, `goal`, `status` |
 | `messages` | Реплики диалога | `role`, `content`, `position`, `attachments`, `attachments_text`, `artifacts`, `timeline` |
 | `conversation_summaries` | Свёртка старой истории | `covers_up_to_position`, `facts` |
-| `runs` | Ход Alex | `status`, `plan`, `cost_usd`, `last_event_seq` |
+| `runs` | Ход Alex | `status`, `plan`, `cost_rub`, `last_event_seq` |
 | `run_steps` | Делегирования агентам | `agent_key`, `objective`, `status`, `wave` |
 | `run_events` | Журнал событий (SSE) | `seq`, `event_type`, `payload` |
 | `agents` | Агенты | `key`, `system_prompt`, `model_id`, `is_system`, `avatar_file_id`, `avatar_thinking_file_id` |
@@ -190,7 +190,7 @@ routes → services → {models, ai, storage, knowledge, billing}
 | GET | `/agents/{id}/avatar/{variant}` | Аватарка агента: `default` / `thinking` (открытый маршрут) |
 | POST/DELETE | `/admin/agents/{id}/avatar/{variant}` | Загрузить / снять аватарку |
 | CRUD | `/admin/agents`, `/admin/tools` | Управление |
-| GET | `/admin/models/catalog` | Каталог OpenRouter, отфильтрованный до моделей для агентов |
+| GET | `/admin/models/catalog` | Каталог RouterAI, отфильтрованный до моделей для агентов |
 | POST | `/admin/models` | Подключить модель каталога (в теле только `model_key`) |
 | POST | `/admin/models/sync` | Обновить цены подключённых моделей |
 | CRUD | `/admin/knowledge-bases`, `/admin/documents` | Знания |
@@ -299,7 +299,7 @@ POST /projects/{id}/messages
 потребления и списывает стоимость с баланса в отдельной короткой сессии БД.
 Ход живёт минутами и коммитит результат в конце — копить списания в его
 сессии значило бы терять оплаченную провайдеру работу при падении воркера.
-В `finally` в ход записывается только сводка (`cost_usd`, токены), чтобы она
+В `finally` в ход записывается только сводка (`cost_rub`, токены), чтобы она
 была видна и после отмены, и после ошибки. Платные инструменты учитываются
 там же через `LLMGateway.record_tool_cost()`: веб-поиск ходит к провайдеру
 сам, но оплачивает его та же компания.
@@ -351,21 +351,22 @@ class MyTool(BaseTool):
 
 ### Новую модель
 
-`/admin/models`: идентификатор OpenRouter, цены за 1M токенов, лимиты.
+`/admin/models`: идентификатор RouterAI, цены за 1M токенов, лимиты.
 Модель сразу доступна для назначения агентам.
 
 ### Нового AI-провайдера
 
-Провайдер один — OpenRouter, и этого достаточно: через него идут и языковые
+Провайдер один — RouterAI, и этого достаточно: через него идут и языковые
 модели, и эмбеддинги. Если провайдера всё же нужно заменить, реализуйте
 протокол `LLMProvider` (`complete`, `stream`, `aclose`) и подставьте новую
 реализацию в `app/ai/providers/factory.py`. **Важно:** в адаптере отбросить
-поля с внутренними рассуждениями модели и вернуть фактическую стоимость
-в `Usage`.
+поля с внутренними рассуждениями модели, а `Usage.cost_rub` заполнять только
+рублями — если провайдер считает в другой валюте, перевод делается в адаптере
+и нигде больше.
 
 ### Модель эмбеддингов
 
-Задаётся переменной `EMBEDDING_MODEL` (каталог OpenRouter). Модель другой
+Задаётся переменной `EMBEDDING_MODEL` (каталог RouterAI). Модель другой
 размерности требует миграции колонки `document_chunks.embedding` и
 переиндексации баз знаний — соответствие проверяется тестом.
 
