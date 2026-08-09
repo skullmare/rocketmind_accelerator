@@ -10,7 +10,8 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input, Label, Select, Textarea } from "@/components/ui/input";
+import { Input, Label, Textarea } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 
@@ -105,15 +106,13 @@ export default function AdminToolsPage() {
             <Select
               id="tool-impl"
               value={form.implementation}
-              onChange={(event) => setForm({ ...form, implementation: event.target.value })}
-            >
-              <option value="">Выберите реализацию</option>
-              {(implementations.data ?? []).map((item) => (
-                <option key={item} value={item}>
-                  {item}
-                </option>
-              ))}
-            </Select>
+              onValueChange={(implementation) => setForm({ ...form, implementation })}
+              placeholder="Выберите реализацию"
+              options={(implementations.data ?? []).map((item) => ({
+                value: item,
+                label: item,
+              }))}
+            />
             <p className="mt-1.5 text-12 text-muted-foreground">
               Реализации регистрируются в коде; здесь создаётся их конфигурация.
             </p>

@@ -12,10 +12,13 @@
  * Языковые модели пользователю не показываются: он покупает работу команды
  * агентов, а на какой модели каждый из них работает — решение платформы,
  * которое меняется в админ-панели и ни на что в счёте не влияет.
+ *
+ * Личный баланс сюда не входит: он принадлежит человеку, а не компании,
+ * и живёт в личном кабинете.
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDownCircle, ArrowRightLeft, ArrowUpCircle, Loader2, Wallet } from "lucide-react";
+import { ArrowDownCircle, ArrowUpCircle, Loader2, Wallet } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -27,7 +30,7 @@ import { Input, Label } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import { useCurrentCompany } from "@/lib/store";
-import type { PaymentStatus, PersonalBalanceEntry } from "@/lib/types";
+import type { PaymentStatus } from "@/lib/types";
 import { cn, formatDateTime, formatRub, formatTokens } from "@/lib/utils";
 
 const PAGE_SIZE = 25;
@@ -88,27 +91,10 @@ function BillingContent() {
     enabled: Boolean(companyId),
   });
 
-  // Личный баланс не привязан к компании: на нём лежат остатки удалённых
-  // компаний, и отсюда их переводят на баланс текущей.
-  const personal = useQuery({
-    queryKey: ["personal-balance"],
-    queryFn: api.billing.personal,
-  });
-
   const refreshBilling = () => {
     void queryClient.invalidateQueries({ queryKey: ["balance", companyId] });
     void queryClient.invalidateQueries({ queryKey: ["payments", companyId] });
-    void queryClient.invalidateQueries({ queryKey: ["personal-balance"] });
   };
-
-  const transfer = useMutation({
-    mutationFn: (amountRub: number) => api.billing.transfer(companyId!, amountRub),
-    onSuccess: (result) => {
-      refreshBilling();
-      toast.success(`${formatRub(result.amount_rub)} переведено на баланс компании`);
-    },
-    onError: (error: Error) => toast.error(error.message),
-  });
 
   const topUp = useMutation({
     mutationFn: () => api.billing.topUp(companyId!, Number(amount)),
@@ -255,18 +241,6 @@ function BillingContent() {
           </CardContent>
         </Card>
       </div>
-
-      {/* Личный баланс: остатки удалённых компаний */}
-      {(personal.data?.amount_rub ?? 0) > 0 || (personal.data?.entries.length ?? 0) > 0 ? (
-        <PersonalBalanceCard
-          amountRub={personal.data?.amount_rub ?? 0}
-          entries={personal.data?.entries ?? []}
-          companyName={current?.company.name ?? ""}
-          canTransfer={canTopUp}
-          pending={transfer.isPending}
-          onTransfer={(amountRub) => transfer.mutate(amountRub)}
-        />
-      ) : null}
 
       {/* Свод за 30 дней */}
       {summary.data ? (
@@ -444,110 +418,6 @@ function BillingContent() {
         </CardContent>
       </Card>
     </div>
-  );
-}
-
-/**
- * Личный баланс пользователя.
- *
- * Показывается только когда на нём что-то есть или что-то было: пустой блок
- * с нулём объяснял бы сущность, с которой большинство никогда не столкнётся.
- */
-function PersonalBalanceCard({
-  amountRub,
-  entries,
-  companyName,
-  canTransfer,
-  pending,
-  onTransfer,
-}: {
-  amountRub: number;
-  entries: PersonalBalanceEntry[];
-  companyName: string;
-  canTransfer: boolean;
-  pending: boolean;
-  onTransfer: (amountRub: number) => void;
-}) {
-  const [amount, setAmount] = useState(String(amountRub));
-  const value = Number(amount);
-  const canSubmit = canTransfer && Number.isFinite(value) && value > 0 && value <= amountRub;
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Личный баланс</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <p className="font-heading text-24 font-bold uppercase tracking-[-0.01em] text-foreground">
-              {formatRub(amountRub)}
-            </p>
-            <p className="mt-1 text-12 text-muted-foreground">
-              Сюда попадают остатки удалённых компаний. Работу агентов личный баланс
-              не оплачивает — переведите деньги на баланс компании.
-            </p>
-          </div>
-          <ArrowRightLeft className="h-4 w-4 shrink-0 text-muted-foreground" />
-        </div>
-
-        {amountRub > 0 ? (
-          canTransfer ? (
-            <div className="flex flex-wrap items-end gap-2 border-t border-border pt-4">
-              <div className="min-w-[160px]">
-                <Label htmlFor="transfer-amount">Перевести, ₽</Label>
-                <Input
-                  id="transfer-amount"
-                  type="number"
-                  min="1"
-                  max={amountRub}
-                  step="100"
-                  value={amount}
-                  onChange={(event) => setAmount(event.target.value)}
-                />
-              </div>
-              <Button disabled={!canSubmit || pending} onClick={() => onTransfer(value)}>
-                {pending ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <ArrowRightLeft className="h-4 w-4" />
-                )}
-                На баланс «{companyName}»
-              </Button>
-            </div>
-          ) : (
-            <p className="border-t border-border pt-4 text-14 text-muted-foreground">
-              Переводить деньги на баланс этой компании могут её владелец
-              и администраторы.
-            </p>
-          )
-        ) : null}
-
-        {entries.length > 0 ? (
-          <ul className="divide-y divide-border border-t border-border">
-            {entries.map((entry) => (
-              <li key={entry.id} className="flex items-center justify-between gap-3 py-2.5">
-                <div className="min-w-0">
-                  <p className="truncate text-14 text-foreground">{entry.description}</p>
-                  <p className="text-12 text-muted-foreground">
-                    {formatDateTime(entry.created_at)}
-                  </p>
-                </div>
-                <span
-                  className={cn(
-                    "shrink-0 text-14 font-medium",
-                    entry.amount_rub < 0 ? "text-muted-foreground" : "text-foreground",
-                  )}
-                >
-                  {entry.amount_rub > 0 ? "+" : ""}
-                  {formatRub(entry.amount_rub)}
-                </span>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </CardContent>
-    </Card>
   );
 }
 

@@ -19,6 +19,7 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input, Label } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
@@ -132,14 +133,8 @@ export default function AdminKnowledgePage() {
     onError: (error: Error) => toast.error(error.message),
   });
 
-  /** Удаление базы знаний необратимо — подтверждаем явно. */
-  const confirmDeleteBase = (base: AdminKnowledgeBase) => {
-    const message =
-      `Удалить базу знаний «${base.name}»?\n\n` +
-      `Будут удалены её документы (${base.document_count}) и векторный индекс. ` +
-      "Сами файлы останутся в хранилище — их можно подключить к другой базе.";
-    if (window.confirm(message)) deleteBase.mutate(base.id);
-  };
+  /** База знаний, для которой открыто подтверждение удаления. */
+  const [baseToDelete, setBaseToDelete] = useState<AdminKnowledgeBase | null>(null);
 
   return (
     <div className="grid gap-6 lg:grid-cols-[320px_1fr]">
@@ -182,7 +177,7 @@ export default function AdminKnowledgePage() {
                     size="icon-sm"
                     className="shrink-0"
                     disabled={deleteBase.isPending}
-                    onClick={() => confirmDeleteBase(base)}
+                    onClick={() => setBaseToDelete(base)}
                     aria-label={`Удалить базу знаний ${base.name}`}
                     title="Удалить базу знаний"
                   >
@@ -383,6 +378,21 @@ export default function AdminKnowledgePage() {
           </Card>
         ) : null}
       </div>
+
+      {/* Удаление базы знаний необратимо — подтверждаем явно. */}
+      <ConfirmDialog
+        open={baseToDelete !== null}
+        onOpenChange={(open) => !open && setBaseToDelete(null)}
+        title={`Удалить базу знаний «${baseToDelete?.name ?? ""}»?`}
+        description={`Будут удалены её документы (${baseToDelete?.document_count ?? 0}) и векторный индекс. Сами файлы останутся в хранилище — их можно подключить к другой базе.`}
+        confirmLabel="Удалить базу"
+        destructive
+        pending={deleteBase.isPending}
+        onConfirm={() => {
+          if (baseToDelete) deleteBase.mutate(baseToDelete.id);
+          setBaseToDelete(null);
+        }}
+      />
     </div>
   );
 }

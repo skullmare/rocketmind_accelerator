@@ -10,12 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.billing.balance import BalanceService
 from app.billing.transfers import TransferService
-from app.core.config import Settings
 from app.core.errors import Conflict, NotFound, PermissionDenied, ValidationError
 from app.core.logging import get_logger
 from app.core.text import slugify
 from app.db.models import (
-    BalanceEntryKind,
     Company,
     CompanyMember,
     CompanyRole,
@@ -36,12 +34,10 @@ class CompanyService:
         self,
         session: AsyncSession,
         access: AccessService,
-        settings: Settings,
         storage: S3Storage,
     ) -> None:
         self._session = session
         self._access = access
-        self._settings = settings
         self._storage = storage
 
     async def create(
@@ -88,27 +84,11 @@ class CompanyService:
         )
         # Баланс заводится сразу, а не при первом списании: иначе параллельные
         # вызовы моделей в первом же ходе гонялись бы за право создать строку.
-        # Вместе с ним начисляется приветственная сумма — без неё пользователь
-        # не может пройти онбординг, потому что первый же ход упирается
-        # в проверку баланса.
-        await self._grant_welcome_balance(company)
+        # Начинается он с нуля: подарочных начислений в системе нет, работа
+        # агентов оплачивается пополнением.
+        await BalanceService(self._session).snapshot(company.id)
         await self._session.flush()
         return company
-
-    async def _grant_welcome_balance(self, company: Company) -> None:
-        """Начисляет новой компании приветственный баланс из настроек."""
-        balance = BalanceService(self._session)
-        welcome = self._settings.welcome_balance_rub
-        if welcome <= Decimal("0"):
-            await balance.snapshot(company.id)
-            return
-
-        await balance.credit(
-            company.id,
-            welcome,
-            kind=BalanceEntryKind.welcome,
-            description="Приветственный баланс новой компании",
-        )
 
     async def delete(self, company: Company, actor: User) -> Decimal:
         """Удаляет компанию и переносит её остаток владельцу.

@@ -9,18 +9,24 @@
  */
 
 import { Menu, X } from "lucide-react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
+import { NoCompanyScreen } from "@/components/layout/no-company";
 import { Sidebar } from "@/components/layout/sidebar";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import { useSession } from "@/lib/store";
 
+/** Разделы, которые работают и без компании: аккаунт и админ-панель. */
+const COMPANYLESS_ROUTES = ["/profile", "/admin"];
+
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
+  const pathname = usePathname();
   const user = useSession((state) => state.user);
+  const companies = useSession((state) => state.companies);
   const setUser = useSession((state) => state.setUser);
   const setCompanies = useSession((state) => state.setCompanies);
 
@@ -30,14 +36,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const load = async () => {
       try {
-        const [profile, companies] = await Promise.all([
-          api.auth.me(),
-          api.companies.list(),
-        ]);
+        const [profile, list] = await Promise.all([api.auth.me(), api.companies.list()]);
         setUser(profile);
-        setCompanies(companies);
+        setCompanies(list);
 
-        if (companies.length === 0) {
+        // Онбординг — только для тех, кто его ещё не проходил. Человек,
+        // удаливший свою единственную компанию, второй раз через анкету
+        // не идёт: он уже рассказал о себе, ему нужна только компания.
+        if (list.length === 0 && !profile.onboarding_completed) {
           router.replace("/onboarding");
           return;
         }
@@ -49,6 +55,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
     void load();
   }, [router, setUser, setCompanies]);
+
+  // Разделы компании не рендерятся, пока компании нет: их запросы всё равно
+  // некуда адресовать, а пустые экраны обещают работу, которой не существует.
+  const companyless =
+    companies.length === 0 &&
+    !COMPANYLESS_ROUTES.some((route) => pathname.startsWith(route));
 
   if (!ready || !user) {
     return (
@@ -98,7 +110,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           <span className="h5">R-Accelerator</span>
         </header>
 
-        <main className="min-h-0 flex-1 overflow-y-auto">{children}</main>
+        <main className="min-h-0 flex-1 overflow-y-auto">
+          {companyless ? <NoCompanyScreen /> : children}
+        </main>
       </div>
     </div>
   );
