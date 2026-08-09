@@ -440,6 +440,7 @@ docker compose exec api alembic downgrade -1
 | Расходы не сходятся со счётом RouterAI | Стоимость считается по прайс-листу каталога, провайдер её в ответе не возвращает | Обновить цены в `/admin/models`; сверить расход в кабинете RouterAI |
 | В production браузер стучится на `localhost:8000` | Образ frontend собран без `NEXT_PUBLIC_API_URL` | Задать переменную в `.env.production` и пересобрать: `make prod-up` |
 | nginx не стартует: `cannot load certificate` | Сертификата ещё нет | `make prod-cert EMAIL=…` до `make prod-up` |
+| Весь сайт отвечает `502` сразу после пересборки | nginx запомнил адреса api и frontend при чтении конфигурации, а контейнеры пересоздались с новыми | `make prod-up` перечитывает её сам; вручную — `exec nginx nginx -s reload` |
 | `Permission denied (publickey)` при `git clone`/`git pull` | Репозиторий приватный, deploy key не заведён или git берёт другой ключ | Проверить `ssh -T git@github.com` и `IdentityFile` в `~/.ssh/config` |
 | Certbot: `Timeout during connect` | DNS не указывает на сервер или порт 80 закрыт | `dig +short <домен>`, проверить фаервол Timeweb |
 | Файл не скачивается локально | Не задан `S3_PUBLIC_ENDPOINT_URL` | Должен быть `http://localhost:9000` |
