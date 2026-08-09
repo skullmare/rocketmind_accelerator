@@ -83,12 +83,17 @@ class UsageKind(StrEnum):
 
 
 class BalanceEntryKind(StrEnum):
-    """Тип движения по балансу компании."""
+    """Тип движения по балансу — компании или личному балансу пользователя."""
 
     topup = "topup"
     charge = "charge"
     refund = "refund"
     adjustment = "adjustment"
+    #: Приветственное начисление новой компании.
+    welcome = "welcome"
+    #: Перевод между личным балансом и балансом компании.
+    transfer_in = "transfer_in"
+    transfer_out = "transfer_out"
 
 
 class PaymentStatus(StrEnum):

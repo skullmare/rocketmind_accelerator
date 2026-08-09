@@ -22,11 +22,13 @@ import type {
   BalanceEntry,
   CatalogModel,
   Company,
+  CompanyDeleted,
   CompanyRole,
   CompanyWithRole,
   Member,
   Message,
   Payment,
+  PersonalBalance,
   Project,
   ProjectSummary,
   ReusableFile,
@@ -34,6 +36,7 @@ import type {
   RunEvent,
   RunStep,
   StoredFile,
+  TransferResult,
   UsageBreakdown,
   UsagePage,
   UsageSummary,
@@ -42,6 +45,18 @@ import type {
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 const API_PREFIX = "/api/v1";
+
+/**
+ * Абсолютный адрес ресурса, который отдаёт сам API.
+ *
+ * Аватарки агентов лежат в приватном хранилище и выдаются маршрутом API,
+ * поэтому backend присылает путь, а не полный адрес: он не знает, по какому
+ * домену его видит браузер. Внешние ссылки возвращаются как есть.
+ */
+export function resolveAssetUrl(url: string | null | undefined): string | undefined {
+  if (!url) return undefined;
+  return url.startsWith("/") ? `${API_URL}${url}` : url;
+}
 
 export class ApiError extends Error {
   constructor(
@@ -187,6 +202,9 @@ export const api = {
       request<{ ok: boolean }>(`/companies/${companyId}/members/${memberId}`, {
         method: "DELETE",
       }),
+    /** Удаляет компанию; остаток баланса уходит на личный баланс владельца. */
+    remove: (companyId: string) =>
+      request<CompanyDeleted>(`/companies/${companyId}`, { method: "DELETE" }),
   },
 
   /**
@@ -217,6 +235,14 @@ export const api = {
       }),
     payments: (companyId: string) =>
       request<Payment[]>(`/companies/${companyId}/billing/payments`),
+    /** Личный баланс пользователя: остатки удалённых компаний. */
+    personal: () => request<PersonalBalance>("/billing/personal"),
+    /** Переводит деньги с личного баланса на баланс компании. */
+    transfer: (companyId: string, amountRub: number) =>
+      request<TransferResult>(`/companies/${companyId}/billing/transfer`, {
+        method: "POST",
+        body: { amount_rub: amountRub },
+      }),
     /** Перечитывает платёж у провайдера — после возврата со страницы оплаты. */
     refreshPayment: (companyId: string, paymentId: string) =>
       request<Payment>(`/companies/${companyId}/billing/payments/${paymentId}/refresh`, {
@@ -225,8 +251,10 @@ export const api = {
   },
 
   projects: {
-    list: (companyId: string) =>
-      request<ProjectSummary[]>(`/companies/${companyId}/projects`),
+    list: (companyId: string, includeArchived = false) =>
+      request<ProjectSummary[]>(
+        `/companies/${companyId}/projects?include_archived=${includeArchived}`,
+      ),
     create: (
       companyId: string,
       payload: { name: string; description?: string; goal?: string; first_message?: string },
@@ -236,6 +264,11 @@ export const api = {
       request<Project>(`/projects/${projectId}`, { method: "PATCH", body: payload }),
     archive: (projectId: string) =>
       request<Project>(`/projects/${projectId}/archive`, { method: "POST" }),
+    restore: (projectId: string) =>
+      request<Project>(`/projects/${projectId}/restore`, { method: "POST" }),
+    /** Удаляет проект вместе с перепиской; файлы остаются файлами компании. */
+    remove: (projectId: string) =>
+      request<{ ok: boolean }>(`/projects/${projectId}`, { method: "DELETE" }),
     stats: (projectId: string) =>
       request<{ messages: number; runs: number; cost_usd: number }>(
         `/projects/${projectId}/stats`,
@@ -305,6 +338,17 @@ export const api = {
       request<AdminAgent>(`/admin/agents/${agentId}`, { method: "PATCH", body: payload }),
     deleteAgent: (agentId: string) =>
       request<{ ok: boolean }>(`/admin/agents/${agentId}`, { method: "DELETE" }),
+    /** Загружает аватарку агента: `default` — анфас, `thinking` — за работой. */
+    setAgentAvatar: (agentId: string, variant: "default" | "thinking", file: File) => {
+      const form = new FormData();
+      form.append("upload", file);
+      return request<AdminAgent>(`/admin/agents/${agentId}/avatar/${variant}`, {
+        method: "POST",
+        body: form,
+      });
+    },
+    clearAgentAvatar: (agentId: string, variant: "default" | "thinking") =>
+      request<AdminAgent>(`/admin/agents/${agentId}/avatar/${variant}`, { method: "DELETE" }),
     setAgentTools: (agentId: string, toolIds: string[]) =>
       request<AdminAgent>(`/admin/agents/${agentId}/tools`, {
         method: "PUT",

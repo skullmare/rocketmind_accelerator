@@ -12,10 +12,11 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Loader2, Plus, Save, Trash2, X } from "lucide-react";
-import { useState } from "react";
+import { Check, ImagePlus, Loader2, Plus, Save, Trash2, X } from "lucide-react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { AgentAvatar } from "@/components/ui/agent-avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -256,6 +257,8 @@ export default function AdminAgentsPage() {
                 />
               </div>
 
+              <AvatarEditor agent={selected} onChanged={() => void refreshAgents()} />
+
               <div>
                 <Label htmlFor="agent-description">
                   Описание — его читает Alex, когда выбирает исполнителя
@@ -378,6 +381,132 @@ export default function AdminAgentsPage() {
           )}
         </CardContent>
       </Card>
+    </div>
+  );
+}
+
+/**
+ * Аватарки агента: анфас и «думающая».
+ *
+ * Две картинки, а не одна: пока агент работает, интерфейс показывает вторую —
+ * это единственный индикатор активности, который занимает площадь на экране.
+ * Если «думающая» не загружена, показывается обычная, поэтому обязательной
+ * является только первая.
+ */
+function AvatarEditor({ agent, onChanged }: { agent: AdminAgent; onChanged: () => void }) {
+  return (
+    <div>
+      <Label className="mb-1.5">Аватарки</Label>
+      <div className="flex flex-wrap gap-6">
+        <AvatarSlot
+          agent={agent}
+          variant="default"
+          title="Анфас"
+          hint="Обычное состояние"
+          url={agent.avatar_url}
+          onChanged={onChanged}
+        />
+        <AvatarSlot
+          agent={agent}
+          variant="thinking"
+          title="За работой"
+          hint="Пока агент думает"
+          url={agent.avatar_thinking_url}
+          onChanged={onChanged}
+        />
+      </div>
+      <p className="mt-1.5 text-12 text-muted-foreground">
+        PNG, JPEG или WebP до 2 МБ. Квадратное изображение: аватар круглый и
+        обрезается по центру. Без картинки показываются инициалы.
+      </p>
+    </div>
+  );
+}
+
+function AvatarSlot({
+  agent,
+  variant,
+  title,
+  hint,
+  url,
+  onChanged,
+}: {
+  agent: AdminAgent;
+  variant: "default" | "thinking";
+  title: string;
+  hint: string;
+  url: string | null;
+  onChanged: () => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const upload = useMutation({
+    mutationFn: (file: File) => api.admin.setAgentAvatar(agent.id, variant, file),
+    onSuccess: () => {
+      toast.success(`Аватарка «${title.toLowerCase()}» обновлена`);
+      onChanged();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
+  const clear = useMutation({
+    mutationFn: () => api.admin.clearAgentAvatar(agent.id, variant),
+    onSuccess: () => {
+      toast.success("Аватарка снята");
+      onChanged();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
+  return (
+    <div className="flex items-center gap-3">
+      <AgentAvatar
+        name={agent.name}
+        avatarUrl={url}
+        thinkingUrl={null}
+        size="lg"
+        accentColor={agent.accent_color}
+      />
+      <div>
+        <p className="text-14 text-foreground">{title}</p>
+        <p className="text-12 text-muted-foreground">{hint}</p>
+        <div className="mt-1.5 flex items-center gap-2">
+          <input
+            ref={inputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) upload.mutate(file);
+              event.target.value = "";
+            }}
+          />
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={upload.isPending || clear.isPending}
+            onClick={() => inputRef.current?.click()}
+          >
+            {upload.isPending ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <ImagePlus className="h-3 w-3" />
+            )}
+            {url ? "Заменить" : "Загрузить"}
+          </Button>
+          {url ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={upload.isPending || clear.isPending}
+              onClick={() => clear.mutate()}
+            >
+              Снять
+            </Button>
+          ) : null}
+        </div>
+      </div>
     </div>
   );
 }

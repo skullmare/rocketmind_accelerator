@@ -57,8 +57,10 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [newCompanyName, setNewCompanyName] = useState<string | null>(null);
 
+  // В боковой панели только активные проекты: архив — это раздел «Проекты»,
+  // а не постоянно висящий перед глазами список.
   const projects = useQuery({
-    queryKey: ["projects", current?.company.id],
+    queryKey: ["projects", current?.company.id, false],
     queryFn: () => api.projects.list(current!.company.id),
     enabled: Boolean(current),
   });

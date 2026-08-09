@@ -47,6 +47,15 @@ class CompanyOut(APIModel):
 class CompanyWithRoleOut(BaseModel):
     company: CompanyOut
     role: CompanyRole
+    #: Владелец компании — только он может её удалить.
+    is_owner: bool = False
+
+
+class CompanyDeletedOut(BaseModel):
+    """Итог удаления компании: сколько денег ушло владельцу."""
+
+    transferred_rub: float
+    message: str
 
 
 class MemberOut(BaseModel):

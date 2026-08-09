@@ -1,3 +1,4 @@
+import { resolveAssetUrl } from "@/lib/api";
 import { cn, initials } from "@/lib/utils";
 
 /**
@@ -33,7 +34,10 @@ export function AgentAvatar({
     lg: "h-12 w-12 text-16",
   } as const;
 
-  const source = thinking ? (thinkingUrl ?? avatarUrl) : avatarUrl;
+  // Картинку отдаёт API, а он присылает путь без домена — достраиваем.
+  // Если «думающая» аватарка не загружена, показываем обычную: пропадать
+  // на время работы агента лицо не должно.
+  const source = resolveAssetUrl(thinking ? (thinkingUrl ?? avatarUrl) : avatarUrl);
 
   return (
     <div

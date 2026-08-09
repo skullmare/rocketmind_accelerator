@@ -72,7 +72,7 @@ routes → services → {models, ai, storage, knowledge, billing}
 | `runs` | Ход Alex | `status`, `plan`, `cost_usd`, `last_event_seq` |
 | `run_steps` | Делегирования агентам | `agent_key`, `objective`, `status`, `wave` |
 | `run_events` | Журнал событий (SSE) | `seq`, `event_type`, `payload` |
-| `agents` | Агенты | `key`, `system_prompt`, `model_id`, `is_system` |
+| `agents` | Агенты | `key`, `system_prompt`, `model_id`, `is_system`, `avatar_file_id`, `avatar_thinking_file_id` |
 | `tools` | Инструменты | `key`, `implementation`, `config` |
 | `ai_models` | Модели и цены | `model_key`, `input_price_per_1m`, `is_default` |
 | `agent_tools`, `agent_knowledge_bases` | Связи агента | |
@@ -83,6 +83,8 @@ routes → services → {models, ai, storage, knowledge, billing}
 | `balance_entries` | Журнал движений по балансу | `kind`, `amount_rub`, `balance_after_rub` |
 | `payments` | Пополнения через ЮKassa | `external_id`, `status`, `credited_at` |
 | `usage_records` | Один вызов модели или инструмента | `resource_key`, `input_tokens`, `input_price_per_1m`, `cost_rub` |
+| `user_balances` | Личный баланс пользователя | `amount_rub` |
+| `user_balance_entries` | Журнал движений по личному балансу | `kind`, `amount_rub`, `balance_after_rub` |
 | `audit_logs` | Аудит | `action`, `actor_user_id` |
 | `integration_secrets` | Секреты интеграций | `encrypted_value` |
 
@@ -118,12 +120,20 @@ routes → services → {models, ai, storage, knowledge, billing}
 |---|---|---|
 | GET/POST | `/companies` | Список / создание |
 | GET/PATCH | `/companies/{id}` | Просмотр / изменение |
+| DELETE | `/companies/{id}` | Удаление; остаток уходит владельцу (только владелец) |
 | GET/POST | `/companies/{id}/members` | Участники |
-| PATCH/DELETE | `/companies/{id}/members/{member_id}` | Роль / удаление |
-| GET/POST | `/companies/{id}/projects` | Проекты |
+| PATCH/DELETE | `/companies/{id}/members/{member_id}` | Роль / удаление (admin и owner) |
+| GET/POST | `/companies/{id}/projects` | Проекты (`include_archived`) |
 | GET/PATCH | `/projects/{id}` | Проект |
+| DELETE | `/projects/{id}` | Удаление (автор проекта или admin компании) |
 | POST | `/projects/{id}/archive` · `/restore` | Архивация |
 | GET | `/projects/{id}/stats` | Сводка |
+
+Роль участника меняют и участников удаляют владелец и администратор, но не
+выше себя: администратор не может тронуть владельца, иначе роль admin давала
+бы возможность выдавить владельца из его же компании. Компанию удаляет только
+её владелец (`companies.owner_id`) — вместе с ней исчезают проекты и переписка
+всех участников.
 
 ### Биллинг
 
@@ -131,14 +141,16 @@ routes → services → {models, ai, storage, knowledge, billing}
 
 | Метод | Путь | Описание |
 |---|---|---|
-| GET | `/companies/{id}/billing/balance` | Баланс и курс расчёта |
-| GET | `/companies/{id}/billing/usage` | Журнал вызовов: модель, токены, цены, стоимость |
+| GET | `/companies/{id}/billing/balance` | Баланс компании |
+| GET | `/companies/{id}/billing/usage` | Журнал вызовов: агент, токены, стоимость |
 | GET | `/companies/{id}/billing/summary` | Свод за период |
 | GET | `/companies/{id}/billing/breakdown` | Разбивка по агентам (`by=agent`) или моделям (`by=model`) |
 | GET | `/companies/{id}/billing/entries` | Движения по балансу |
 | POST | `/companies/{id}/billing/topup` | Создать платёж ЮKassa → ссылка на оплату |
 | GET | `/companies/{id}/billing/payments` | История пополнений |
 | POST | `/companies/{id}/billing/payments/{id}/refresh` | Перечитать платёж у провайдера |
+| GET | `/billing/personal` | Личный баланс пользователя и его журнал |
+| POST | `/companies/{id}/billing/transfer` | Перевод с личного баланса на баланс компании |
 | POST | `/billing/yookassa/webhook` | Уведомление ЮKassa (без аутентификации) |
 
 Уведомление провайдера — единственный открытый маршрут, и он никому не верит
@@ -164,7 +176,10 @@ routes → services → {models, ai, storage, knowledge, billing}
 | POST | `/companies/{id}/files` | Загрузка (multipart) |
 | GET | `/files/{id}/download` | Временная ссылка |
 | DELETE | `/files/{id}` | Удаление |
+| GET | `/companies/{id}/files` | Файлы компании — для переиспользования в чате |
 | GET | `/agents` | Витрина агентов (без промптов) |
+| GET | `/agents/{id}/avatar/{variant}` | Аватарка агента: `default` / `thinking` (открытый маршрут) |
+| POST/DELETE | `/admin/agents/{id}/avatar/{variant}` | Загрузить / снять аватарку |
 | CRUD | `/admin/agents`, `/admin/tools` | Управление |
 | GET | `/admin/models/catalog` | Каталог OpenRouter, отфильтрованный до моделей для агентов |
 | POST | `/admin/models` | Подключить модель каталога (в теле только `model_key`) |

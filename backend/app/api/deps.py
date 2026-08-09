@@ -17,7 +17,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai.events.bus import EventBus
 from app.billing.balance import BalanceService
 from app.billing.payments import PaymentService
+from app.billing.transfers import TransferService
 from app.billing.usage import UsageService
+from app.billing.user_balance import UserBalanceService
 from app.core.config import Settings, get_settings
 from app.core.errors import AuthenticationError
 from app.core.rate_limit import RateLimiter
@@ -25,6 +27,7 @@ from app.core.redis import get_redis
 from app.db.models import CompanyRole, Project, Run, StoredFile, User
 from app.db.session import get_session_factory
 from app.services.access import AccessService, CompanyAccess
+from app.services.agent_avatar_service import AgentAvatarService
 from app.services.audit_service import AuditService
 from app.services.auth_service import AuthService
 from app.services.company_service import CompanyService, UserProfileService
@@ -104,10 +107,21 @@ def get_payment_service(session: DBDep, settings: SettingsDep) -> PaymentService
     return PaymentService(session, settings)
 
 
+def get_user_balance_service(session: DBDep) -> UserBalanceService:
+    return UserBalanceService(session)
+
+
+def get_transfer_service(session: DBDep) -> TransferService:
+    return TransferService(session)
+
+
 def get_company_service(
-    session: DBDep, access: Annotated[AccessService, Depends(get_access_service)]
+    session: DBDep,
+    access: Annotated[AccessService, Depends(get_access_service)],
+    settings: SettingsDep,
+    storage: StorageDep,
 ) -> CompanyService:
-    return CompanyService(session, access)
+    return CompanyService(session, access, settings, storage)
 
 
 def get_profile_service(session: DBDep) -> UserProfileService:
@@ -134,6 +148,14 @@ def get_document_service(
     return DocumentService(session, storage, settings)
 
 
+def get_agent_avatar_service(
+    session: DBDep,
+    files: Annotated[FileService, Depends(get_file_service)],
+    settings: SettingsDep,
+) -> AgentAvatarService:
+    return AgentAvatarService(session, files, settings)
+
+
 def get_event_bus(redis: RedisDep) -> EventBus:
     return EventBus(redis)
 
@@ -147,6 +169,8 @@ AccessDep = Annotated[AccessService, Depends(get_access_service)]
 AuditDep = Annotated[AuditService, Depends(get_audit_service)]
 UsageDep = Annotated[UsageService, Depends(get_usage_service)]
 BalanceDep = Annotated[BalanceService, Depends(get_balance_service)]
+UserBalanceDep = Annotated[UserBalanceService, Depends(get_user_balance_service)]
+TransferDep = Annotated[TransferService, Depends(get_transfer_service)]
 PaymentDep = Annotated[PaymentService, Depends(get_payment_service)]
 CompanyServiceDep = Annotated[CompanyService, Depends(get_company_service)]
 ProfileServiceDep = Annotated[UserProfileService, Depends(get_profile_service)]
@@ -154,6 +178,7 @@ ProjectServiceDep = Annotated[ProjectService, Depends(get_project_service)]
 ConversationServiceDep = Annotated[ConversationService, Depends(get_conversation_service)]
 FileServiceDep = Annotated[FileService, Depends(get_file_service)]
 DocumentServiceDep = Annotated[DocumentService, Depends(get_document_service)]
+AgentAvatarDep = Annotated[AgentAvatarService, Depends(get_agent_avatar_service)]
 EventBusDep = Annotated[EventBus, Depends(get_event_bus)]
 RateLimiterDep = Annotated[RateLimiter, Depends(get_rate_limiter)]
 

@@ -16,6 +16,7 @@ from sqlalchemy import func, select
 from app.ai.providers.catalog import OpenRouterCatalog
 from app.api.deps import (
     AdminUser,
+    AgentAvatarDep,
     AuditDep,
     DBDep,
     FileServiceDep,
@@ -63,6 +64,7 @@ from app.services.admin_service import (
     ModelAdminService,
     ToolAdminService,
 )
+from app.services.agent_avatar_service import AvatarVariant
 from app.services.audit_service import AuditAction
 from app.workers.queue import enqueue_document_ingestion
 
@@ -181,6 +183,62 @@ async def delete_agent(
         payload={"key": key},
     )
     return OkResponse(message="Агент удалён")
+
+
+@router.post("/agents/{agent_id}/avatar/{variant}", response_model=AgentOut)
+async def set_agent_avatar(
+    agent_id: UUID,
+    variant: AvatarVariant,
+    request: Request,
+    admin: AdminUser,
+    agents: AgentAdminDep,
+    avatars: AgentAvatarDep,
+    audit: AuditDep,
+    upload: UploadFile = File(...),
+) -> AgentOut:
+    """Загружает аватарку агента: `default` — анфас, `thinking` — за работой."""
+    agent = await agents.get(agent_id)
+    await avatars.set(
+        agent,
+        variant,
+        uploader=admin,
+        data=await upload.read(),
+        filename=upload.filename or f"{agent.key}_{variant.value}",
+        content_type=upload.content_type or "application/octet-stream",
+    )
+    await audit.record(
+        AuditAction.agent_updated,
+        actor_user_id=admin.id,
+        target_type="agent",
+        target_id=agent.id,
+        ip_address=client_ip(request),
+        payload={"key": agent.key, "avatar": variant.value},
+    )
+    return to_agent_out(await agents.get(agent_id))
+
+
+@router.delete("/agents/{agent_id}/avatar/{variant}", response_model=AgentOut)
+async def clear_agent_avatar(
+    agent_id: UUID,
+    variant: AvatarVariant,
+    request: Request,
+    admin: AdminUser,
+    agents: AgentAdminDep,
+    avatars: AgentAvatarDep,
+    audit: AuditDep,
+) -> AgentOut:
+    """Снимает аватарку агента — интерфейс вернётся к инициалам."""
+    agent = await agents.get(agent_id)
+    await avatars.clear(agent, variant)
+    await audit.record(
+        AuditAction.agent_updated,
+        actor_user_id=admin.id,
+        target_type="agent",
+        target_id=agent.id,
+        ip_address=client_ip(request),
+        payload={"key": agent.key, "avatar_cleared": variant.value},
+    )
+    return to_agent_out(await agents.get(agent_id))
 
 
 @router.put("/agents/{agent_id}/tools", response_model=AgentOut)

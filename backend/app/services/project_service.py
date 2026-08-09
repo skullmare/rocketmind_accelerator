@@ -92,6 +92,20 @@ class ProjectService:
         await self._session.flush()
         return project
 
+    async def delete(self, project: Project) -> None:
+        """Удаляет проект вместе с перепиской и ходами.
+
+        Что переживает удаление и почему:
+          * загруженные файлы остаются файлами компании (`project_id`
+            обнуляется) — их могли приложить и в другие проекты, и человек
+            вправе переиспользовать их дальше;
+          * записи потребления остаются в биллинге: счёт за уже выполненную
+            работу не должен меняться от уборки в проектах.
+        Всё остальное — сообщения, ходы, шаги и события — удаляется каскадом.
+        """
+        await self._session.delete(project)
+        await self._session.flush()
+
     async def stats(self, project_id: UUID) -> dict[str, object]:
         """Сводка по проекту: сообщения, ходы, суммарная стоимость."""
         messages = await self._session.scalar(

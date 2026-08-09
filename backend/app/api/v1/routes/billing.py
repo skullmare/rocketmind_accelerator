@@ -20,9 +20,12 @@ from app.api.deps import (
     AuditDep,
     BalanceDep,
     CompanyAccessDep,
+    CurrentUser,
     PaymentDep,
     SettingsDep,
+    TransferDep,
     UsageDep,
+    UserBalanceDep,
     client_ip,
 )
 from app.core.logging import get_logger
@@ -31,7 +34,11 @@ from app.schemas.billing import (
     BalanceEntryOut,
     BalanceOut,
     PaymentOut,
+    PersonalBalanceEntryOut,
+    PersonalBalanceOut,
     TopUpIn,
+    TransferIn,
+    TransferOut,
     UsageBreakdownOut,
     UsagePageOut,
     UsageRecordOut,
@@ -67,12 +74,18 @@ async def list_usage(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> UsagePageOut:
-    """Журнал вызовов: модель, токены, цена за 1M и стоимость в рублях."""
-    records, total = await usage.records(company_id, limit=limit, offset=offset)
+    """Журнал вызовов: агент, токены, цена за 1M и стоимость в рублях."""
+    page = await usage.records(company_id, limit=limit, offset=offset)
+    items = []
+    for record in page.records:
+        item = UsageRecordOut.model_validate(record)
+        item.agent_name = page.agent_names.get(record.agent_key or "")
+        items.append(item)
+
     return UsagePageOut(
-        items=[UsageRecordOut.model_validate(record) for record in records],
-        total=total,
-        has_more=offset + len(records) < total,
+        items=items,
+        total=page.total,
+        has_more=offset + len(page.records) < page.total,
     )
 
 
@@ -160,6 +173,54 @@ async def create_topup(
         payload={"amount_rub": float(payment.amount_rub)},
     )
     return PaymentOut.model_validate(payment)
+
+
+# --- Личный баланс ----------------------------------------------------------
+
+
+@router.get("/billing/personal", response_model=PersonalBalanceOut)
+async def personal_balance(user: CurrentUser, personal: UserBalanceDep) -> PersonalBalanceOut:
+    """Личный баланс пользователя и движения по нему.
+
+    На него попадают остатки удалённых компаний; работу агентов он не
+    оплачивает — деньги нужно перевести на баланс конкретной компании.
+    """
+    return PersonalBalanceOut(
+        amount_rub=round(float(await personal.amount(user.id)), 2),
+        entries=[
+            PersonalBalanceEntryOut.model_validate(entry)
+            for entry in await personal.entries(user.id)
+        ],
+    )
+
+
+@router.post("/companies/{company_id}/billing/transfer", response_model=TransferOut)
+async def transfer_from_personal(
+    company_id: UUID,
+    payload: TransferIn,
+    request: Request,
+    access: CompanyAccessDep,
+    transfers: TransferDep,
+    audit: AuditDep,
+) -> TransferOut:
+    """Переводит деньги с личного баланса пользователя на баланс компании."""
+    access.require(CompanyRole.admin)
+
+    result = await transfers.personal_to_company(access.user, access.company, payload.amount_rub)
+    await audit.record(
+        AuditAction.balance_transferred,
+        actor_user_id=access.user.id,
+        company_id=company_id,
+        target_type="company",
+        target_id=company_id,
+        ip_address=client_ip(request),
+        payload={"amount_rub": float(result.amount_rub)},
+    )
+    return TransferOut(
+        amount_rub=round(float(result.amount_rub), 2),
+        personal_balance_rub=round(float(result.personal_balance_rub), 2),
+        company_balance_rub=round(float(result.company_balance_rub), 2),
+    )
 
 
 @router.get("/companies/{company_id}/billing/payments", response_model=list[PaymentOut])

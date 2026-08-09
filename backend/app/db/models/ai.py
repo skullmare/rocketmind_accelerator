@@ -94,8 +94,19 @@ class Agent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         String(64), default=AgentCategory.strategy, nullable=False
     )
 
+    # Две картинки агента: анфас (обычное состояние) и «думающая» — её
+    # интерфейс показывает, пока агент работает над задачей.
     avatar_url: Mapped[str | None] = mapped_column(String(1024))
     avatar_thinking_url: Mapped[str | None] = mapped_column(String(1024))
+    # Загруженные через админ-панель файлы аватарок. Ссылки выше при загрузке
+    # указывают на маршрут выдачи изображения; администратор может вместо
+    # загрузки вписать и внешний адрес — тогда файла нет, а ссылка есть.
+    avatar_file_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("files.id", ondelete="SET NULL")
+    )
+    avatar_thinking_file_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("files.id", ondelete="SET NULL")
+    )
     accent_color: Mapped[str | None] = mapped_column(String(16))
 
     system_prompt: Mapped[str] = mapped_column(Text, nullable=False)

@@ -22,8 +22,10 @@ from app.api.deps import (
     SettingsDep,
     client_ip,
 )
+from app.core.errors import PermissionDenied
 from app.db.models import CompanyRole
 from app.schemas.chat import ActiveRunOut, MessageOut, SendMessageIn, SendMessageOut
+from app.schemas.common import OkResponse
 from app.schemas.workspace import (
     ProjectCreateIn,
     ProjectOut,
@@ -146,6 +148,33 @@ async def archive_project(
 async def restore_project(context: ProjectWrite, projects: ProjectServiceDep) -> ProjectOut:
     project, _ = context
     return ProjectOut.model_validate(await projects.restore(project))
+
+
+@router.delete("/projects/{project_id}", response_model=OkResponse)
+async def delete_project(
+    request: Request, context: ProjectWrite, projects: ProjectServiceDep, audit: AuditDep
+) -> OkResponse:
+    """Удаляет проект вместе с перепиской.
+
+    Удалить может администратор компании или автор проекта: остальные
+    участники могут его архивировать, но не уничтожать чужую работу.
+    """
+    project, access = context
+    if not access.can_manage_members and project.created_by != access.user.id:
+        raise PermissionDenied("Удалить проект может его автор или администратор компании")
+
+    project_id, project_name = project.id, project.name
+    await projects.delete(project)
+    await audit.record(
+        AuditAction.project_deleted,
+        actor_user_id=access.user.id,
+        company_id=access.company.id,
+        target_type="project",
+        target_id=project_id,
+        ip_address=client_ip(request),
+        payload={"name": project_name},
+    )
+    return OkResponse(message="Проект удалён")
 
 
 @router.get("/projects/{project_id}/stats", response_model=ProjectStatsOut)
