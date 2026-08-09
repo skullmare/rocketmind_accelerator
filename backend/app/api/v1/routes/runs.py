@@ -158,6 +158,11 @@ async def stream_run(
 
     async def event_source() -> AsyncIterator[str]:
         consumer: asyncio.Task[None] | None = None
+        # Учёт для записи в лог при закрытии: без него о судьбе подписки
+        # известно только время до заголовков, а оно ничего не говорит.
+        opened = datetime.now(UTC)
+        sent = 0
+        reason = "client_gone"
         try:
             yield _format_sse("connected", {"run_id": str(run_id), "from_seq": start_from}, None)
 
@@ -165,10 +170,12 @@ async def stream_run(
             last_seq = start_from
             for event in replayed:
                 last_seq = event.seq
+                sent += 1
                 yield _format_sse(event.type.value, event.to_sse_data(), event.seq)
 
             # Ход уже завершён — незачем держать соединение.
             if run_finished and replayed:
+                reason = "run_finished"
                 yield _format_sse("stream_closed", {"reason": "run_finished"}, None)
                 return
 
@@ -181,10 +188,12 @@ async def stream_run(
 
             while True:
                 if await request.is_disconnected():
+                    reason = "client_disconnected"
                     break
                 if (
                     datetime.now(UTC) - started
                 ).total_seconds() > settings.sse_max_connection_seconds:
+                    reason = "max_duration"
                     yield _format_sse("stream_closed", {"reason": "max_duration"}, None)
                     break
 
@@ -200,11 +209,29 @@ async def stream_run(
                     )
                     continue
 
+                sent += 1
                 yield chunk
                 if _is_terminal_chunk(chunk):
+                    reason = "run_finished"
                     yield _format_sse("stream_closed", {"reason": "run_finished"}, None)
                     break
+        except asyncio.CancelledError:
+            reason = "cancelled"
+            raise
+        except Exception as exc:
+            reason = f"error:{type(exc).__name__}"
+            raise
         finally:
+            # Единственная запись о судьбе подписки: сколько прожила, сколько
+            # событий отдала и почему закрылась. Обработчик этого не знает —
+            # он возвращается на заголовках, задолго до конца потока.
+            log.info(
+                "sse_stream_closed",
+                run_id=str(run_id),
+                reason=reason,
+                events_sent=sent,
+                duration_ms=int((datetime.now(UTC) - opened).total_seconds() * 1000),
+            )
             # Подписку закрывает поток, а не хендлер: она открыта до возврата
             # ответа и живёт ровно столько, сколько само тело ответа.
             if consumer is not None:
