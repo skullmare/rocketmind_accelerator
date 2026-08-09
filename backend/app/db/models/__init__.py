@@ -13,7 +13,12 @@ from app.db.models.ai import (
     Tool,
 )
 from app.db.models.audit import AuditLog, IntegrationSecret
-from app.db.models.billing import Subscription, UsageRecord
+from app.db.models.billing import (
+    BalanceEntry,
+    CompanyBalance,
+    Payment,
+    UsageRecord,
+)
 from app.db.models.conversation import (
     ConversationSummary,
     Message,
@@ -22,15 +27,15 @@ from app.db.models.conversation import (
 )
 from app.db.models.enums import (
     AgentCategory,
+    BalanceEntryKind,
     CompanyRole,
     DocumentStatus,
     FileScanStatus,
     OtpPurpose,
-    PlanTier,
+    PaymentStatus,
     ProjectStatus,
     RunStatus,
     StepStatus,
-    SubscriptionStatus,
     UsageKind,
 )
 from app.db.models.identity import AuthCode, User, UserSession
@@ -54,7 +59,10 @@ __all__ = [
     "AgentTool",
     "AuditLog",
     "AuthCode",
+    "BalanceEntry",
+    "BalanceEntryKind",
     "Company",
+    "CompanyBalance",
     "CompanyMember",
     "CompanyRole",
     "ConversationSummary",
@@ -68,7 +76,8 @@ __all__ = [
     "MessageRole",
     "MessageStatus",
     "OtpPurpose",
-    "PlanTier",
+    "Payment",
+    "PaymentStatus",
     "Project",
     "ProjectStatus",
     "Run",
@@ -77,8 +86,6 @@ __all__ = [
     "RunStep",
     "StepStatus",
     "StoredFile",
-    "Subscription",
-    "SubscriptionStatus",
     "Tool",
     "UsageKind",
     "UsageRecord",

@@ -143,6 +143,7 @@ class AgentRuntime:
                 ),
                 definition.binding,
                 context=f"agent:{definition.key}:step:{task.step_key}",
+                agent_key=definition.key,
             )
 
             if not result.wants_tools:
@@ -189,6 +190,7 @@ class AgentRuntime:
             ),
             definition.binding,
             context=f"agent:{definition.key}:final",
+            agent_key=definition.key,
         )
         return self._build_outcome(definition, task, final.content)
 

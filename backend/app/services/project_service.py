@@ -11,7 +11,6 @@ from uuid import UUID
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.billing.quota import QuotaService
 from app.core.errors import ValidationError
 from app.db.models import Message, Project, ProjectStatus, Run, User
 
@@ -19,9 +18,8 @@ from app.db.models import Message, Project, ProjectStatus, Run, User
 class ProjectService:
     """Создание и ведение проектов."""
 
-    def __init__(self, session: AsyncSession, quota: QuotaService) -> None:
+    def __init__(self, session: AsyncSession) -> None:
         self._session = session
-        self._quota = quota
 
     async def create(
         self,
@@ -32,12 +30,10 @@ class ProjectService:
         description: str | None = None,
         goal: str | None = None,
     ) -> Project:
-        """Создаёт проект с проверкой лимита тарифа."""
+        """Создаёт проект. Количество проектов не ограничено."""
         clean_name = name.strip()
         if not clean_name:
             raise ValidationError("Название проекта не может быть пустым")
-
-        await self._quota.assert_can_create_project(company_id)
 
         project = Project(
             company_id=company_id,

@@ -15,7 +15,9 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.events.bus import EventBus
-from app.billing.quota import QuotaService
+from app.billing.balance import BalanceService
+from app.billing.payments import PaymentService
+from app.billing.usage import UsageService
 from app.core.config import Settings, get_settings
 from app.core.errors import AuthenticationError
 from app.core.rate_limit import RateLimiter
@@ -90,8 +92,16 @@ def get_audit_service(session: DBDep) -> AuditService:
     return AuditService(session)
 
 
-def get_quota_service(session: DBDep) -> QuotaService:
-    return QuotaService(session)
+def get_usage_service(session: DBDep, settings: SettingsDep) -> UsageService:
+    return UsageService(session, settings)
+
+
+def get_balance_service(session: DBDep) -> BalanceService:
+    return BalanceService(session)
+
+
+def get_payment_service(session: DBDep, settings: SettingsDep) -> PaymentService:
+    return PaymentService(session, settings)
 
 
 def get_company_service(
@@ -104,25 +114,18 @@ def get_profile_service(session: DBDep) -> UserProfileService:
     return UserProfileService(session)
 
 
-def get_project_service(
-    session: DBDep, quota: Annotated[QuotaService, Depends(get_quota_service)]
-) -> ProjectService:
-    return ProjectService(session, quota)
+def get_project_service(session: DBDep) -> ProjectService:
+    return ProjectService(session)
 
 
 def get_conversation_service(
-    session: DBDep, quota: Annotated[QuotaService, Depends(get_quota_service)]
+    session: DBDep, usage: Annotated[UsageService, Depends(get_usage_service)]
 ) -> ConversationService:
-    return ConversationService(session, quota)
+    return ConversationService(session, usage)
 
 
-def get_file_service(
-    session: DBDep,
-    storage: StorageDep,
-    settings: SettingsDep,
-    quota: Annotated[QuotaService, Depends(get_quota_service)],
-) -> FileService:
-    return FileService(session, storage, settings, quota)
+def get_file_service(session: DBDep, storage: StorageDep, settings: SettingsDep) -> FileService:
+    return FileService(session, storage, settings)
 
 
 def get_document_service(
@@ -142,7 +145,9 @@ def get_rate_limiter(settings: SettingsDep) -> RateLimiter:
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 AccessDep = Annotated[AccessService, Depends(get_access_service)]
 AuditDep = Annotated[AuditService, Depends(get_audit_service)]
-QuotaDep = Annotated[QuotaService, Depends(get_quota_service)]
+UsageDep = Annotated[UsageService, Depends(get_usage_service)]
+BalanceDep = Annotated[BalanceService, Depends(get_balance_service)]
+PaymentDep = Annotated[PaymentService, Depends(get_payment_service)]
 CompanyServiceDep = Annotated[CompanyService, Depends(get_company_service)]
 ProfileServiceDep = Annotated[UserProfileService, Depends(get_profile_service)]
 ProjectServiceDep = Annotated[ProjectService, Depends(get_project_service)]

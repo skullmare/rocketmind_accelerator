@@ -405,7 +405,10 @@ class ConversationEngine:
 
         try:
             async for chunk in self._gateway.stream(
-                request, alex.definition.binding, context="alex:turn"
+                request,
+                alex.definition.binding,
+                context="alex:turn",
+                agent_key=alex.definition.key,
             ):
                 if chunk.is_final:
                     final = chunk.final
