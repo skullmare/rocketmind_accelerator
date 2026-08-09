@@ -79,7 +79,11 @@ function BillingContent() {
 
   const usage = useQuery({
     queryKey: ["billing-usage", companyId, page],
-    queryFn: () => api.billing.usage(companyId!, { limit: PAGE_SIZE, offset: page * PAGE_SIZE }),
+    queryFn: () =>
+      api.billing.usage(companyId!, {
+        limit: PAGE_SIZE,
+        offset: page * PAGE_SIZE,
+      }),
     enabled: Boolean(companyId),
   });
 
@@ -145,51 +149,62 @@ function BillingContent() {
   const amountIsValid = Number.isFinite(amountValue) && amountValue >= 100;
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6 px-6 py-8">
+    <div className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6 sm:py-8">
       <div>
         <h1 className="h3 text-foreground">Биллинг</h1>
         <p className="mt-2 text-14 text-muted-foreground">
-          Баланс закреплён за компанией «{current?.company.name}». Стоимость работы
-          агентов списывается с него сразу после ответа.
+          Баланс закреплён за компанией «{current?.company.name}». Стоимость работы агентов
+          списывается с него сразу после ответа.
         </p>
       </div>
 
-      {/* Баланс и пополнение */}
-      <div className="grid gap-4 lg:grid-cols-[1fr_1.2fr]">
-        <Card>
-          <CardContent className="py-5">
-            <div className="flex items-center justify-between">
-              <span className="font-mono text-12 uppercase tracking-[0.08em] text-muted-foreground">
-                Баланс компании
-              </span>
-              <Wallet className="h-4 w-4 text-muted-foreground" />
-            </div>
-            {balance.isLoading ? (
-              <Skeleton className="mt-3 h-10" />
-            ) : (
-              <>
-                <p
-                  className={cn(
-                    "mt-2 font-heading text-32 font-bold uppercase tracking-[-0.01em]",
-                    (balance.data?.amount_rub ?? 0) > 0 ? "text-foreground" : "text-destructive",
-                  )}
-                >
-                  {formatRub(balance.data?.amount_rub ?? 0)}
-                </p>
-                <p className="mt-1 text-12 text-muted-foreground">
-                  Пополнено {formatRub(balance.data?.total_topped_up_rub ?? 0)} · Потрачено{" "}
-                  {formatRub(balance.data?.total_spent_rub ?? 0)}
-                </p>
-                {(balance.data?.amount_rub ?? 0) <= 0 ? (
-                  <p className="mt-3 text-12 text-destructive">
-                    Баланс исчерпан — новые запросы к Alex не запустятся, пока вы не
-                    пополните счёт.
+      {/* Слева — состояние счёта сверху вниз: баланс, работа за месяц, её
+          стоимость. Справа — единственное действие экрана: пополнение.
+          На узком экране колонки становятся строками в том же порядке. */}
+      <div className="grid gap-4 lg:grid-cols-[1fr_1.2fr] lg:items-start">
+        <div className="space-y-4">
+          <Card>
+            <CardContent className="py-5">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-12 uppercase tracking-[0.08em] text-muted-foreground">
+                  Баланс компании
+                </span>
+                <Wallet className="h-4 w-4 text-muted-foreground" />
+              </div>
+              {balance.isLoading ? (
+                <Skeleton className="mt-3 h-10" />
+              ) : (
+                <>
+                  <p
+                    className={cn(
+                      "mt-2 font-heading text-32 font-bold uppercase tracking-[-0.01em]",
+                      (balance.data?.amount_rub ?? 0) > 0 ? "text-foreground" : "text-destructive",
+                    )}
+                  >
+                    {formatRub(balance.data?.amount_rub ?? 0)}
                   </p>
-                ) : null}
-              </>
-            )}
-          </CardContent>
-        </Card>
+                  <p className="mt-1 text-12 text-muted-foreground">
+                    Пополнено {formatRub(balance.data?.total_topped_up_rub ?? 0)} · Потрачено{" "}
+                    {formatRub(balance.data?.total_spent_rub ?? 0)}
+                  </p>
+                  {(balance.data?.amount_rub ?? 0) <= 0 ? (
+                    <p className="mt-3 text-12 text-destructive">
+                      Баланс исчерпан — новые запросы к Alex не запустятся, пока вы не пополните
+                      счёт.
+                    </p>
+                  ) : null}
+                </>
+              )}
+            </CardContent>
+          </Card>
+
+          {summary.data ? (
+            <>
+              <Stat label="Вызовов агентов" value={String(summary.data.calls)} />
+              <Stat label="Расход за 30 дней" value={formatRub(summary.data.cost_rub)} />
+            </>
+          ) : null}
+        </div>
 
         <Card>
           <CardHeader>
@@ -221,17 +236,14 @@ function BillingContent() {
                     onChange={(event) => setAmount(event.target.value)}
                   />
                   <p className="mt-1.5 text-12 text-muted-foreground">
-                    Минимум 100 ₽. Оплата проходит на защищённой странице ЮKassa,
-                    реквизиты карты платформе не передаются.
+                    Минимум 100 ₽. Оплата проходит на защищённой странице ЮKassa, реквизиты карты
+                    платформе не передаются.
                   </p>
                 </div>
                 {/* Кнопка называется действием, которое сейчас произойдёт:
                     дальше открывается страница оплаты. Иконки нет — слово
                     точнее любой картинки, а ожидание показывает спиннер. */}
-                <Button
-                  onClick={() => topUp.mutate()}
-                  disabled={!amountIsValid || topUp.isPending}
-                >
+                <Button onClick={() => topUp.mutate()} disabled={!amountIsValid || topUp.isPending}>
                   {topUp.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                   Оплатить
                 </Button>
@@ -244,15 +256,6 @@ function BillingContent() {
           </CardContent>
         </Card>
       </div>
-
-      {/* Свод за 30 дней. Токены не показываются: клиент платит рублями,
-          а объём токенов — внутренняя единица провайдера моделей. */}
-      {summary.data ? (
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Stat label="Вызовов агентов" value={String(summary.data.calls)} />
-          <Stat label="Расход за 30 дней" value={formatRub(summary.data.cost_rub)} />
-        </div>
-      ) : null}
 
       {/* Журнал вызовов */}
       <Card>
@@ -379,10 +382,7 @@ function BillingContent() {
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
-                    <Badge
-                      variant={payment.credited_at ? "green-subtle" : "neutral"}
-                      size="sm"
-                    >
+                    <Badge variant={payment.credited_at ? "green-subtle" : "neutral"} size="sm">
                       {PAYMENT_LABELS[payment.status] ?? payment.status}
                     </Badge>
                     {!payment.credited_at && payment.confirmation_url ? (

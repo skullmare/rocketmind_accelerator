@@ -41,7 +41,7 @@ const STATUS_VARIANTS = {
 export default function AdminKnowledgePage() {
   const queryClient = useQueryClient();
   const [selectedBase, setSelectedBase] = useState<string | null>(null);
-  const [form, setForm] = useState({ name: "", slug: "" });
+  const [name, setName] = useState("");
   const [libraryOpen, setLibraryOpen] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -69,21 +69,21 @@ export default function AdminKnowledgePage() {
   });
 
   const refreshDocuments = () => {
-    void queryClient.invalidateQueries({ queryKey: ["documents", selectedBase] });
-    void queryClient.invalidateQueries({ queryKey: ["kb-available-files", selectedBase] });
+    void queryClient.invalidateQueries({
+      queryKey: ["documents", selectedBase],
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ["kb-available-files", selectedBase],
+    });
     void queryClient.invalidateQueries({ queryKey: ["knowledge-bases"] });
   };
 
   const createBase = useMutation({
-    // Идентификатор необязателен: сервер построит его из названия.
-    mutationFn: () =>
-      api.admin.createKnowledgeBase({
-        name: form.name.trim(),
-        ...(form.slug.trim() ? { slug: form.slug.trim() } : {}),
-      }),
+    // Идентификатор сервер строит из названия сам.
+    mutationFn: () => api.admin.createKnowledgeBase({ name: name.trim() }),
     onSuccess: (base) => {
       toast.success(`База знаний «${base.name}» создана`);
-      setForm({ name: "", slug: "" });
+      setName("");
       void queryClient.invalidateQueries({ queryKey: ["knowledge-bases"] });
     },
     onError: (error: Error) => toast.error(error.message),
@@ -200,27 +200,13 @@ export default function AdminKnowledgePage() {
           <CardContent className="space-y-3">
             <div>
               <Label htmlFor="kb-name">Название</Label>
-              <Input
-                id="kb-name"
-                value={form.name}
-                onChange={(event) => setForm({ ...form, name: event.target.value })}
-              />
-            </div>
-            <div>
-              <Label htmlFor="kb-slug">Идентификатор (необязательно)</Label>
-              <Input
-                id="kb-slug"
-                placeholder="создастся из названия"
-                value={form.slug}
-                onChange={(event) => setForm({ ...form, slug: event.target.value })}
-              />
-              <p className="mt-1.5 text-12 text-muted-foreground">
-                Оставьте пустым — идентификатор построится автоматически.
-              </p>
+              <Input id="kb-name" value={name} onChange={(event) => setName(event.target.value)} />
+              {/* Идентификатор сервер строит из названия сам: придумывать
+                  латинскую строку вручную — лишний повод ошибиться. */}
             </div>
             <Button
               onClick={() => createBase.mutate()}
-              disabled={!form.name.trim() || createBase.isPending}
+              disabled={!name.trim() || createBase.isPending}
             >
               {createBase.isPending ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -337,17 +323,17 @@ export default function AdminKnowledgePage() {
             </CardHeader>
             <CardContent>
               <p className="mb-3 text-12 text-muted-foreground">
-                Файл уже в хранилище — в эту базу знаний он добавляется ссылкой,
-                загружать его повторно не нужно. В списке только документы баз
-                знаний: аватарки агентов и вложения переписки сюда не попадают.
+                Файл уже в хранилище — в эту базу знаний он добавляется ссылкой, загружать его
+                повторно не нужно. В списке только документы баз знаний: аватарки агентов и вложения
+                переписки сюда не попадают.
               </p>
 
               {library.isLoading ? (
                 <Skeleton className="h-24" />
               ) : (library.data ?? []).length === 0 ? (
                 <p className="py-8 text-center text-14 text-muted-foreground">
-                  Подходящих файлов нет: переиспользовать можно только документы,
-                  ранее загруженные в базу знаний того же владельца.
+                  Подходящих файлов нет: переиспользовать можно только документы, ранее загруженные
+                  в базу знаний того же владельца.
                 </p>
               ) : (
                 <ul className="max-h-[40vh] divide-y divide-border overflow-y-auto pr-1">
@@ -360,9 +346,7 @@ export default function AdminKnowledgePage() {
                         </p>
                       </div>
                       {file.is_attached ? (
-                        <span className="shrink-0 text-12 text-muted-foreground">
-                          уже в базе
-                        </span>
+                        <span className="shrink-0 text-12 text-muted-foreground">уже в базе</span>
                       ) : (
                         <Button
                           size="sm"

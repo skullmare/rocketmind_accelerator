@@ -1,7 +1,10 @@
 "use client";
 
 /**
- * Дашборд: проекты компании, её баланс и расход за месяц.
+ * Проекты компании.
+ *
+ * Экран занят только проектами: деньги живут в «Биллинге», и дублировать их
+ * здесь значит показывать одно и то же дважды.
  *
  * Проект можно убрать двумя способами, и это разные вещи: архив прячет его
  * из работы, сохраняя переписку, а удаление уничтожает её насовсем. Поэтому
@@ -13,15 +16,7 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  Archive,
-  ArchiveRestore,
-  LayoutGrid,
-  MessageSquare,
-  Plus,
-  Trash2,
-  Wallet,
-} from "lucide-react";
+import { Archive, ArchiveRestore, LayoutGrid, MessageSquare, Plus, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -36,7 +31,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import { useCurrentCompany } from "@/lib/store";
 import type { Project, ProjectStatus } from "@/lib/types";
-import { cn, formatRelative, formatRub } from "@/lib/utils";
+import { formatRelative } from "@/lib/utils";
 
 export default function DashboardPage() {
   const router = useRouter();
@@ -89,12 +84,6 @@ export default function DashboardPage() {
     enabled: Boolean(companyId),
   });
 
-  const summary = useQuery({
-    queryKey: ["billing-summary", companyId],
-    queryFn: () => api.billing.summary(companyId!),
-    enabled: Boolean(companyId),
-  });
-
   const createProject = useMutation({
     mutationFn: () => api.projects.create(companyId!, { name: "Новый проект" }),
     onSuccess: (project) => {
@@ -105,15 +94,15 @@ export default function DashboardPage() {
   });
 
   return (
-    <div className="mx-auto max-w-5xl px-6 py-8">
-      <div className="mb-8 flex items-end justify-between">
-        <div>
+    <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8">
+      <div className="mb-6 flex flex-col gap-4 sm:mb-8 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0">
           <h1 className="h3 text-foreground">{current?.company.name}</h1>
           <p className="mt-2 text-14 text-muted-foreground">
             Каждый проект — отдельный рабочий диалог с Alex и его командой.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
             onClick={() => setStatus(showingArchive ? "active" : "archived")}
@@ -132,30 +121,11 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* Баланс и расход: тарифов нет, работу ограничивает только баланс */}
-      {balance.data ? (
-        <div className="mb-8 grid gap-4 sm:grid-cols-2">
-          <StatCard
-            label="Баланс компании"
-            value={formatRub(balance.data.amount_rub)}
-            hint={
-              balance.data.amount_rub > 0
-                ? "списывается за работу агентов"
-                : "пополните баланс, чтобы продолжить работу"
-            }
-            icon={<Wallet className="h-4 w-4 text-muted-foreground" />}
-            alarming={balance.data.amount_rub <= 0}
-          />
-          <StatCard
-            label="Расход за 30 дней"
-            value={formatRub(summary.data?.cost_rub ?? 0)}
-            hint={`${summary.data?.calls ?? 0} вызовов агентов`}
-          />
-        </div>
-      ) : null}
-
+      {/* Единственное исключение про деньги: исчерпанный баланс останавливает
+          работу, и узнать об этом на экране проектов важнее, чем соблюсти
+          чистоту разделов. */}
       {balance.data && balance.data.amount_rub <= 0 ? (
-        <Card className="mb-8">
+        <Card className="mb-6 sm:mb-8">
           <CardContent className="flex flex-wrap items-center justify-between gap-3 py-4">
             <p className="text-14 text-foreground">
               Баланс исчерпан: Alex не сможет взять новую задачу, пока вы не пополните счёт.
@@ -322,42 +292,6 @@ function ProjectCard({
             </div>
           ) : null}
         </div>
-      </CardContent>
-    </Card>
-  );
-}
-
-function StatCard({
-  label,
-  value,
-  hint,
-  icon,
-  alarming = false,
-}: {
-  label: string;
-  value: string;
-  hint: string;
-  icon?: React.ReactNode;
-  alarming?: boolean;
-}) {
-  return (
-    <Card>
-      <CardContent className="py-4">
-        <div className="flex items-center justify-between">
-          <span className="font-mono text-12 uppercase tracking-[0.08em] text-muted-foreground">
-            {label}
-          </span>
-          {icon}
-        </div>
-        <p
-          className={cn(
-            "mt-2 font-heading text-24 font-bold uppercase tracking-[-0.01em]",
-            alarming ? "text-destructive" : "text-foreground",
-          )}
-        >
-          {value}
-        </p>
-        <p className="mt-0.5 text-12 text-muted-foreground">{hint}</p>
       </CardContent>
     </Card>
   );

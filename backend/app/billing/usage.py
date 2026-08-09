@@ -25,7 +25,16 @@ from app.billing.pricing import TokenPrices, rub_to_usd, usd_to_rub
 from app.core.config import Settings
 from app.core.errors import QuotaExceeded
 from app.core.logging import get_logger
-from app.db.models import Agent, Company, Message, Run, RunStatus, UsageKind, UsageRecord
+from app.db.models import (
+    ALEX_AGENT_KEY,
+    Agent,
+    Company,
+    Message,
+    Run,
+    RunStatus,
+    UsageKind,
+    UsageRecord,
+)
 
 log = get_logger(__name__)
 
@@ -267,9 +276,18 @@ class UsageService:
         группировки, а дублировать его ради разного имени поля незачем.
         В разрезе по агентам к каждой строке подставляется название агента:
         системный ключ пользователю ничего не говорит.
+
+        Вызовы без агента — служебные, их делает сам Alex, поэтому пустой
+        ключ сводится к нему прямо в группировке. Раньше подстановка шла
+        после запроса, и разбивка приходила с двумя строками «Alex»:
+        одна из записей с ключом, другая из записей без него.
         """
         by_agent = by != "model"
-        column = UsageRecord.agent_key if by_agent else UsageRecord.resource_key
+        column = (
+            func.coalesce(UsageRecord.agent_key, ALEX_AGENT_KEY)
+            if by_agent
+            else UsageRecord.resource_key
+        )
         since = datetime.now(UTC) - timedelta(days=days)
 
         rows = await self._session.execute(
@@ -292,8 +310,8 @@ class UsageService:
         names = await self._agent_names({row.key for row in grouped}) if by_agent else {}
         return [
             {
-                "key": row.key or "alex",
-                "label": names.get(row.key or "alex", row.key or "alex"),
+                "key": row.key,
+                "label": names.get(row.key, row.key),
                 "cost_usd": round(float(row.cost_usd or 0), 6),
                 "cost_rub": float(row.cost_rub or 0),
                 "input_tokens": int(row.input_tokens or 0),

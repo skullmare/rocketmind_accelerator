@@ -44,8 +44,10 @@ export const MessageItem = memo(function MessageItem({
 
 function UserMessage({ message }: { message: Message }) {
   return (
-    <div className="flex justify-end gap-3 py-3 animate-fade-in">
-      <div className="max-w-[75%]">
+    <div className="flex justify-end gap-2 py-3 animate-fade-in sm:gap-3">
+      {/* На узком экране реплика занимает почти всю ширину: обрезать её до
+          трёх четвертей там значит гонять текст в колонку из двух слов. */}
+      <div className="min-w-0 max-w-[85%] sm:max-w-[75%]">
         <div className="rounded-lg rounded-tr-sm bg-secondary px-4 py-2.5 text-16 leading-body text-secondary-foreground">
           <p className="whitespace-pre-wrap break-words">{message.content}</p>
         </div>
@@ -66,7 +68,7 @@ function UserMessage({ message }: { message: Message }) {
         </p>
       </div>
 
-      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-border bg-rm-gray-1 text-muted-foreground">
+      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-border bg-rm-gray-1 text-muted-foreground sm:h-12 sm:w-12">
         <UserIcon className="h-5 w-5" />
       </div>
     </div>

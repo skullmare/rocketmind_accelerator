@@ -15,6 +15,7 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Input, Label, Textarea } from "@/components/ui/input";
+import { Logo } from "@/components/ui/logo";
 import { Select } from "@/components/ui/select";
 import { api, ApiError } from "@/lib/api";
 import { INDUSTRY_OPTIONS, STAGE_OPTIONS } from "@/lib/company-options";
@@ -119,12 +120,10 @@ export default function OnboardingPage() {
   };
 
   return (
-    <div className="min-h-screen bg-background py-10">
-      <div className="mx-auto w-full max-w-2xl px-6">
+    <div className="min-h-[100dvh] bg-background py-8 sm:py-10">
+      <div className="mx-auto w-full max-w-2xl px-4 sm:px-6">
         <div className="mb-8 flex items-center gap-2.5">
-          <div className="flex h-10 w-10 items-center justify-center rounded-sm bg-primary font-heading text-18 font-extrabold text-primary-foreground">
-            R
-          </div>
+          <Logo className="h-5 w-auto shrink-0 text-foreground" />
           <span className="font-heading text-18 font-bold uppercase tracking-[-0.01em]">
             R-Accelerator
           </span>
@@ -164,7 +163,7 @@ export default function OnboardingPage() {
           ))}
         </ol>
 
-        <div className="rounded-lg border border-border bg-card p-8">
+        <div className="rounded-lg border border-border bg-card p-5 sm:p-8">
           {stepIndex === 0 ? (
             <section>
               <h1 className="h4">Расскажите о компании</h1>
