@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import boto3
@@ -25,8 +26,24 @@ from botocore.exceptions import BotoCoreError, ClientError
 from app.core.config import Settings
 from app.core.errors import ExternalServiceError, NotFound
 from app.core.logging import get_logger
+from app.storage.validation import object_key_slug
 
 log = get_logger(__name__)
+
+
+def _content_disposition(filename: str) -> str:
+    """Заголовок скачивания для имени с кириллицей — по RFC 6266.
+
+    Значение уходит в подписанный параметр ссылки и возвращается хранилищем
+    как HTTP-заголовок, а заголовки кодируются latin-1: сырое `filename="Отчёт.pdf"`
+    хранилище либо отвергает, либо отдаёт байты, из которых браузер собирает
+    нечитаемое имя. Поэтому имя дублируется: ASCII-вариант для старых клиентов
+    и `filename*` в UTF-8 — его понимают все актуальные браузеры.
+    """
+    return (
+        f'attachment; filename="{object_key_slug(filename)}"; '
+        f"filename*=UTF-8''{quote(filename, safe='')}"
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,11 +61,17 @@ class UploadTarget:
     kind: str = "uploads"
 
     def build_key(self) -> str:
-        """Формирует ключ объекта: companies/{company}/{kind}/{date}/{uuid}_{name}."""
+        """Формирует ключ объекта: companies/{company}/{kind}/{date}/{uuid}_{name}.
+
+        Имя приводится к ASCII без пробелов: ключ участвует в подписи запроса,
+        и не всякое S3-совместимое хранилище кодирует его так же, как клиент.
+        Уникальность даёт uuid, а не имя, поэтому упрощение ничего не ломает.
+        """
         today = datetime.now(UTC).strftime("%Y/%m/%d")
         scope = f"projects/{self.project_id}/" if self.project_id else ""
         owner = f"companies/{self.company_id}" if self.company_id else "platform"
-        return f"{owner}/{scope}{self.kind}/{today}/{uuid4().hex}_{self.filename}"
+        name = object_key_slug(self.filename)
+        return f"{owner}/{scope}{self.kind}/{today}/{uuid4().hex}_{name}"
 
 
 class S3Storage:
@@ -150,7 +173,7 @@ class S3Storage:
         """
         params: dict[str, Any] = {"Bucket": self._bucket, "Key": key}
         if filename:
-            params["ResponseContentDisposition"] = f'attachment; filename="{filename}"'
+            params["ResponseContentDisposition"] = _content_disposition(filename)
         return await self._run(
             self._presign_client.generate_presigned_url,
             ClientMethod="get_object",

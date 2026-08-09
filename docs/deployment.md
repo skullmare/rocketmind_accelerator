@@ -443,6 +443,7 @@ docker compose exec api alembic downgrade -1
 | Certbot: `Timeout during connect` | DNS не указывает на сервер или порт 80 закрыт | `dig +short <домен>`, проверить фаервол Timeweb |
 | Файл не скачивается локально | Не задан `S3_PUBLIC_ENDPOINT_URL` | Должен быть `http://localhost:9000` |
 | `NoSuchBucket` при загрузке | Бакет не создан | `docker compose up minio-init` |
+| `502` при загрузке файла с русским именем, а `put_object` из контейнера проходит | Кириллица и пробелы в ключе объекта: хранилище кодирует путь в подписи иначе, чем клиент | Обновиться — ключ приводится к ASCII (`object_key_slug`); имя файла остаётся в БД |
 | `ENOMEM: not enough memory, scandir` во frontend | Контейнеру не хватило памяти на обход дерева маршрутов | Дать Docker больше памяти (нужно ~4 ГБ на всё окружение); проверить, что `WATCHPACK_POLLING=false`, и при необходимости снизить `FRONTEND_NODE_OPTIONS` |
 | Правки в `src` не подхватываются (macOS, Windows) | inotify не проходит сквозь bind-mount | `WATCHPACK_POLLING=true` в `.env` |
 
