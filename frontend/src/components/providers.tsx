@@ -54,6 +54,14 @@ export function Providers({ children }: { children: React.ReactNode }) {
                 "rounded-sm bg-primary font-mono text-12 uppercase tracking-[0.08em] text-primary-foreground",
               cancelButton:
                 "rounded-sm bg-rm-gray-1 font-mono text-12 uppercase tracking-[0.08em] text-foreground",
+              // Крестик закрытия рисует sonner своей палитрой — в тёмной теме
+              // это был белый кружок поверх тёмного уведомления. Забираем и
+              // его: фон уведомления, цвет текста уведомления. Важность нужна
+              // потому, что собственные стили sonner приходят из тега <style>,
+              // добавленного в head позже нашей таблицы, и по специфичности
+              // равны — побеждает тот, кто ниже.
+              closeButton:
+                "!border-border !bg-inherit !text-current hover:!bg-rm-gray-alpha-200",
               error: "border-red-700 bg-red-900 text-red-fg-subtle",
               success: "border-green-700 bg-green-900 text-green-fg-subtle",
             },
