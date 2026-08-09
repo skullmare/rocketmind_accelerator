@@ -5,9 +5,13 @@
  *
  * Тарифов нет: у компании есть рублёвый баланс, и стоимость каждой задачи
  * списывается с него сразу. Раздел устроен как выписка по счёту — видно,
- * какой агент работал, сколько токенов ушло на вход и на выход и во сколько
- * это обошлось в рублях. Ничего не агрегируется «до понятного»: пользователь
- * должен иметь возможность проверить счёт до последнего вызова.
+ * какой агент работал, когда и во сколько это обошлось в рублях. Каждый
+ * вызов остаётся отдельной строкой: пользователь должен иметь возможность
+ * проверить счёт до последнего вызова.
+ *
+ * Токены в интерфейс не выносятся: клиент платит рублями, а токены — единица
+ * учёта провайдера моделей, которая ничего не объясняет и только шумит.
+ * В API они остаются: там это данные, а не показания счёта.
  *
  * Языковые модели пользователю не показываются: он покупает работу команды
  * агентов, а на какой модели каждый из них работает — решение платформы,
@@ -18,7 +22,7 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDownCircle, ArrowUpCircle, Loader2, Wallet } from "lucide-react";
+import { ArrowDownCircle, Loader2, Wallet } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -31,7 +35,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import { useCurrentCompany } from "@/lib/store";
 import type { PaymentStatus } from "@/lib/types";
-import { cn, formatDateTime, formatRub, formatTokens } from "@/lib/utils";
+import { cn, formatDateTime, formatRub } from "@/lib/utils";
 
 const PAGE_SIZE = 25;
 const TOPUP_PRESETS = [1000, 3000, 10000];
@@ -221,16 +225,15 @@ function BillingContent() {
                     реквизиты карты платформе не передаются.
                   </p>
                 </div>
+                {/* Кнопка называется действием, которое сейчас произойдёт:
+                    дальше открывается страница оплаты. Иконки нет — слово
+                    точнее любой картинки, а ожидание показывает спиннер. */}
                 <Button
                   onClick={() => topUp.mutate()}
                   disabled={!amountIsValid || topUp.isPending}
                 >
-                  {topUp.isPending ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <ArrowUpCircle className="h-4 w-4" />
-                  )}
-                  Пополнить через ЮKassa
+                  {topUp.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                  Оплатить
                 </Button>
               </>
             ) : (
@@ -242,12 +245,11 @@ function BillingContent() {
         </Card>
       </div>
 
-      {/* Свод за 30 дней */}
+      {/* Свод за 30 дней. Токены не показываются: клиент платит рублями,
+          а объём токенов — внутренняя единица провайдера моделей. */}
       {summary.data ? (
-        <div className="grid gap-4 sm:grid-cols-4">
+        <div className="grid gap-4 sm:grid-cols-2">
           <Stat label="Вызовов агентов" value={String(summary.data.calls)} />
-          <Stat label="Токенов на вход" value={formatTokens(summary.data.input_tokens)} />
-          <Stat label="Токенов на выход" value={formatTokens(summary.data.output_tokens)} />
           <Stat label="Расход за 30 дней" value={formatRub(summary.data.cost_rub)} />
         </div>
       ) : null}
@@ -267,13 +269,13 @@ function BillingContent() {
           ) : (
             <>
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[560px] text-14">
+                {/* Колонки — только то, что складывается в счёт: когда,
+                    кто работал, сколько это стоило. */}
+                <table className="w-full min-w-[420px] text-14">
                   <thead>
                     <tr className="border-b border-border text-left font-mono text-12 uppercase tracking-[0.08em] text-muted-foreground">
                       <th className="py-2 pr-3 font-normal">Когда</th>
                       <th className="py-2 pr-3 font-normal">Агент</th>
-                      <th className="py-2 pr-3 text-right font-normal">Токены вх</th>
-                      <th className="py-2 pr-3 text-right font-normal">Токены вых</th>
                       <th className="py-2 text-right font-normal">Стоимость</th>
                     </tr>
                   </thead>
@@ -288,12 +290,6 @@ function BillingContent() {
                             остаётся ключ — это лучше пустой ячейки. */}
                         <td className="py-2.5 pr-3">
                           {record.agent_name ?? record.agent_key ?? "—"}
-                        </td>
-                        <td className="py-2.5 pr-3 text-right">
-                          {formatTokens(record.input_tokens)}
-                        </td>
-                        <td className="py-2.5 pr-3 text-right">
-                          {formatTokens(record.output_tokens)}
                         </td>
                         <td className="whitespace-nowrap py-2.5 text-right font-medium">
                           {formatRub(record.cost_rub)}
@@ -349,10 +345,7 @@ function BillingContent() {
                 <li key={row.key} className="flex items-center justify-between gap-3 py-2.5">
                   <div className="min-w-0">
                     <p className="truncate text-14 text-foreground">{row.label}</p>
-                    <p className="text-12 text-muted-foreground">
-                      {row.calls} вызовов · {formatTokens(row.input_tokens)} вх /{" "}
-                      {formatTokens(row.output_tokens)} вых
-                    </p>
+                    <p className="text-12 text-muted-foreground">{row.calls} вызовов</p>
                   </div>
                   <span className="shrink-0 text-14 font-medium">{formatRub(row.cost_rub)}</span>
                 </li>

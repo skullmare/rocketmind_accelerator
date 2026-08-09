@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.errors import NotFound, ValidationError
 from app.core.logging import get_logger
-from app.db.models import Agent, StoredFile, User
+from app.db.models import Agent, FilePurpose, StoredFile, User
 from app.services.file_service import FileService
 
 log = get_logger(__name__)
@@ -76,6 +76,9 @@ class AgentAvatarService:
             data=data,
             filename=filename,
             content_type=content_type,
+            # Картинка агента — не документ: в списке файлов для баз знаний
+            # ей делать нечего.
+            purpose=FilePurpose.agent_avatar,
         )
         # Тип определяется по содержимому уже внутри загрузки: заявленный
         # клиентом Content-Type здесь ничего не решает.

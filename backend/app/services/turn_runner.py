@@ -265,13 +265,18 @@ class TurnRunner:
         raise ExternalServiceError("Исходное сообщение хода не найдено")
 
     async def _inject_attachments(self, message: Message) -> None:
-        """Добавляет текст вложений прямо в сообщение пользователя.
+        """Извлекает текст вложений и кладёт его рядом с сообщением.
+
+        Текст попадает в отдельное поле `attachments_text`, а не в `content`:
+        содержимое файлов нужно модели, но не пользователю — он приложил эти
+        файлы сам и в своей реплике должен видеть карточки вложений, а не их
+        распечатку. Модели текст добавляет память диалога.
 
         Содержимое файлов — недоверенные данные, поэтому оборачивается
         соответствующим блоком. Извлечение выполняется один раз: результат
         сохраняется в сообщении и переиспользуется в следующих ходах.
         """
-        if not message.attachments or message.meta.get("attachments_extracted"):
+        if not message.attachments or message.attachments_text is not None:
             return
 
         from app.knowledge.extraction import extract_text
@@ -298,10 +303,7 @@ class TurnRunner:
             )
 
         if blocks:
-            message.content = (
-                f"{message.content}\n\nСОДЕРЖИМОЕ ПРИЛОЖЕННЫХ ФАЙЛОВ:\n" + "\n\n".join(blocks)
-            )
-            message.meta = {**message.meta, "attachments_extracted": True}
+            message.attachments_text = "\n\n".join(blocks)
             await self._session.flush()
 
     def _build_business_context(self, entities: TurnEntities) -> BusinessContext:

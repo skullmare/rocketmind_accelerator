@@ -36,6 +36,27 @@ COMPACTION_THRESHOLD = 40
 #: Сколько сообщений сворачивается за один раз.
 COMPACTION_BATCH = 20
 MAX_MESSAGE_CHARS = 8000
+#: Сколько текста вложений передаётся модели вместе с репликой.
+MAX_ATTACHMENT_TEXT_CHARS = 30_000
+#: Сколько его же попадает в свёртку: конспект пишет дешёвая модель, и
+#: пересказывать ей документы целиком незачем.
+COMPACTION_ATTACHMENT_CHARS = 4000
+
+ATTACHMENTS_HEADING = "СОДЕРЖИМОЕ ПРИЛОЖЕННЫХ ФАЙЛОВ:"
+
+
+def render_attachments_block(message: Message, *, limit: int) -> str:
+    """Текст вложений реплики в виде блока для модели.
+
+    Содержимое файлов живёт в `Message.attachments_text`, а не в `content`:
+    в интерфейсе пользователь видит вложения карточками, и распечатка файла
+    внутри его собственной реплики выглядела бы мусором. Модели же этот текст
+    нужен, поэтому он приклеивается здесь — на границе с моделью.
+    """
+    text = (message.attachments_text or "").strip()
+    if not text:
+        return ""
+    return f"\n\n{ATTACHMENTS_HEADING}\n{text[:limit]}"
 
 
 @dataclass(slots=True)
@@ -92,6 +113,7 @@ class ConversationMemory:
             if message.attachments:
                 names = ", ".join(str(item.get("filename", "файл")) for item in message.attachments)
                 content += f"\n[Пользователь приложил файлы: {names}]"
+            content += render_attachments_block(message, limit=MAX_ATTACHMENT_TEXT_CHARS)
             return ChatMessage(role=Role.user, content=content)
 
         return ChatMessage(role=Role.assistant, content=message.content[:MAX_MESSAGE_CHARS])
@@ -127,7 +149,11 @@ class ConversationMemory:
             return False
 
         previous = await self._load_summary(project_id)
-        transcript = "\n\n".join(f"[{message.role}] {message.content[:4000]}" for message in batch)
+        transcript = "\n\n".join(
+            f"[{message.role}] {message.content[:4000]}"
+            f"{render_attachments_block(message, limit=COMPACTION_ATTACHMENT_CHARS)}"
+            for message in batch
+        )
 
         result = await gateway.complete(
             CompletionRequest(

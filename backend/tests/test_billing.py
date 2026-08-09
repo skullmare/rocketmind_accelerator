@@ -7,7 +7,9 @@
 
 from __future__ import annotations
 
+import uuid
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
@@ -25,6 +27,7 @@ from app.ai.providers.catalog import (
     parse_catalog_model,
 )
 from app.billing.pricing import TokenPrices, rub_to_usd, usd_to_rub
+from app.billing.usage import UsageService
 from app.billing.yookassa import extract_payment_id, parse_payment
 from app.core.errors import ValidationError
 from app.schemas.billing import TopUpIn
@@ -290,6 +293,61 @@ async def test_free_tool_call_is_not_billed() -> None:
     await gateway.record_tool_cost(tool_key="knowledge_search", cost_usd=0.0)
 
     assert sink.tool_calls == []
+
+
+# --- Отчёты биллинга --------------------------------------------------------
+
+
+class _OneShotResult:
+    """Результат запроса, который читается один раз — как курсор SQLAlchemy."""
+
+    def __init__(self, rows: list[object]) -> None:
+        self._rows = iter(rows)
+
+    def __iter__(self):
+        return self._rows
+
+    def all(self) -> list[object]:
+        return list(self._rows)
+
+
+class _ReportSession:
+    """Сессия, отдающая заранее заданные строки разбивки и названий агентов."""
+
+    def __init__(self, grouped: list[object], agents: list[tuple[str, str]]) -> None:
+        self._results = [_OneShotResult(grouped), _OneShotResult(agents)]
+
+    async def execute(self, statement: object) -> _OneShotResult:
+        return self._results.pop(0)
+
+
+async def test_breakdown_returns_rows_it_has_read() -> None:
+    """Разбивка расходов не должна теряться по дороге.
+
+    Регрессия: строки читались в список, а собирался ответ повторным проходом
+    по уже исчерпанному курсору. Раздел «Расходы по агентам» приезжал пустым,
+    хотя журнал вызовов был полон.
+    """
+    from app.core.config import Settings
+
+    row = SimpleNamespace(
+        key="market_analyst",
+        cost_usd=Decimal("0.02"),
+        cost_rub=Decimal("2.0"),
+        input_tokens=1_000,
+        output_tokens=500,
+        calls=3,
+    )
+    service = UsageService(
+        _ReportSession([row], [("market_analyst", "Аналитик рынка")]),  # type: ignore[arg-type]
+        Settings(jwt_secret="test-secret-value-for-unit-tests"),
+    )
+
+    rows = await service.breakdown(uuid.uuid4())
+
+    assert [item["key"] for item in rows] == ["market_analyst"]
+    assert rows[0]["label"] == "Аналитик рынка"
+    assert rows[0]["calls"] == 3
 
 
 async def test_billing_failure_does_not_lose_model_answer() -> None:

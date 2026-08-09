@@ -285,6 +285,9 @@ class UsageService:
             .group_by(column)
             .order_by(func.sum(UsageRecord.cost_rub).desc())
         )
+        # Строки читаются один раз: курсор результата одноразовый, и повторный
+        # проход по `rows` возвращал пустоту — разбивка приезжала пустой, хотя
+        # журнал вызовов был полон.
         grouped = list(rows)
         names = await self._agent_names({row.key for row in grouped}) if by_agent else {}
         return [
@@ -297,7 +300,7 @@ class UsageService:
                 "output_tokens": int(row.output_tokens or 0),
                 "calls": int(row.calls or 0),
             }
-            for row in rows
+            for row in grouped
         ]
 
     async def company_exists(self, company_id: UUID) -> bool:
