@@ -62,11 +62,15 @@ class ToolFactory:
         return implementation(name=tool.key, description=tool.description, config=config)
 
     def _secrets_for(self, implementation: str) -> dict[str, Any]:
-        """Подмешивает секреты и адреса провайдеров из конфигурации приложения."""
+        """Подмешивает ключ и адрес провайдера из конфигурации приложения.
+
+        Секреты не хранятся в конфигурации инструмента в БД: администратор
+        настраивает поведение, а доступы приходят из окружения.
+        """
         if implementation == WebSearchTool.implementation_key:
             return {
-                "api_key": self._settings.perplexity_api_key,
-                "base_url": self._settings.perplexity_base_url,
-                "model": self._settings.perplexity_model,
+                "api_key": self._settings.openrouter_api_key,
+                "base_url": self._settings.openrouter_base_url,
+                "model": self._settings.web_search_model,
             }
         return {}

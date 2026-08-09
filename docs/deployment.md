@@ -25,8 +25,8 @@ Linux · Docker Compose · PostgreSQL 16 + pgvector · Redis 7 · nginx
 
 ```bash
 git clone <repo> && cd rocketmind_accelerator
-make setup            # создаст .env из .env.example
-# заполните OPENROUTER_API_KEY и PERPLEXITY_API_KEY
+make setup            # создаст .env из .env.development.example
+# заполните OPENROUTER_API_KEY — это единственное обязательное поле
 make up               # соберёт и поднимет всё окружение
 ```
 
@@ -62,10 +62,19 @@ make down        # остановить
 
 ## 3. Переменные окружения
 
-`.env.example` содержит только параметры, которые нужно задавать; всё
-остальное (таймауты, лимиты, TTL токенов, адреса API) имеет значения по
-умолчанию в `backend/app/core/config.py` и переопределяется добавлением
-переменной в `.env`.
+Окружения разделены: у разработки и production свои файлы, и они не мешают
+друг другу на одной машине.
+
+| Окружение | Пример | Рабочий файл | Как создать |
+|---|---|---|---|
+| Разработка | `.env.development.example` | `.env` | `make setup` |
+| Production | `.env.production.example` | `.env.production` | `make setup-prod` |
+
+Compose читает `.env` при обычном запуске и `.env.production` — при
+`make prod-up` (через `--env-file`). В примерах только те параметры, которые
+нужно задавать; остальные (таймауты, лимиты шагов, TTL токенов, адреса API)
+имеют значения по умолчанию в `backend/app/core/config.py` и переопределяются
+добавлением переменной в файл.
 
 Обязательные для работы:
 
@@ -75,23 +84,23 @@ make down        # остановить
 | `SECRET_ENCRYPTION_KEY` | Шифрование секретов интеграций (Fernet) |
 | `DATABASE_URL` | `postgresql+asyncpg://…` |
 | `REDIS_URL` | `redis://redis:6379/0` |
-| `OPENROUTER_API_KEY` | Языковые модели и эмбеддинги — единственный ключ AI |
-| `PERPLEXITY_API_KEY` | Инструмент WebSearch |
+| `OPENROUTER_API_KEY` | Языковые модели, эмбеддинги и веб-поиск — единственный ключ AI |
 | `S3_*` | Хранилище: локальный MinIO в разработке, Timeweb в production |
+| `WEB_SEARCH_MODEL` | Модель веб-поиска (`perplexity/sonar` через OpenRouter) |
 | `NEXT_PUBLIC_API_URL` | Адрес API для браузера (вшивается при сборке) |
 | `CORS_ORIGINS` | `["*"]` или список доменов через запятую |
 
-### Что обязательно изменить перед production
+### Подготовка production
 
 ```bash
-APP_ENV=production
-DEBUG=false
-COOKIE_SECURE=true                       # куки только по HTTPS
-CORS_ORIGINS=https://app.rocketmin.ai    # точный список вместо ["*"]
-FRONTEND_URL=https://app.rocketmin.ai
-EMAIL_BACKEND=smtp                       # иначе коды входа не дойдут
-LOG_LEVEL=INFO
+make setup-prod       # создаст .env.production из примера
+# замените все значения CHANGE_ME
+make prod-check       # проверит конфигурацию, не запуская сервисы
 ```
+
+`make prod-check` отказывает при незаполненных заглушках, `CORS_ORIGINS`
+с `*`, `DEBUG=true` и `COOKIE_SECURE=false`. Он же выполняется автоматически
+перед `make prod-up`.
 
 В production схема API (`/docs`, `/openapi.json`) не публикуется — это
 поведение включается автоматически при `APP_ENV=production`.
@@ -101,9 +110,10 @@ LOG_LEVEL=INFO
 ## 4. Production
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
-# либо
 make prod-up
+# либо развёрнуто
+docker compose --env-file .env.production \
+  -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
 Отличия production-конфигурации:
@@ -235,8 +245,7 @@ breaker, приближение месячных расходов к бюдже�
 
 ```bash
 git pull
-docker compose -f docker-compose.yml -f docker-compose.prod.yml build
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+make prod-up
 ```
 
 Сервис `migrate` применит миграции до старта API. Порядок безопасен, если

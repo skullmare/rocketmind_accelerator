@@ -1,17 +1,27 @@
 .DEFAULT_GOAL := help
+# Разработка: Compose сам подхватывает docker-compose.override.yml (локальный S3)
+# и читает переменные из .env.
 COMPOSE := docker compose
-PROD := docker compose -f docker-compose.yml -f docker-compose.prod.yml
 
-.PHONY: help setup up down restart logs ps migrate migration seed shell psql redis \
-        test lint format typecheck check frontend-install frontend-lint frontend-build \
-        prod-up prod-down backup clean
+# Production: файлы перечислены явно, поэтому override не подхватывается,
+# а переменные берутся из отдельного .env.production.
+PROD := docker compose --env-file .env.production -f docker-compose.yml -f docker-compose.prod.yml
+
+.PHONY: help setup setup-prod up down restart logs ps migrate migration seed shell psql \
+        redis s3 test lint format typecheck check frontend-install frontend-lint \
+        frontend-build prod-check prod-up prod-down backup clean
 
 help: ## Показать список команд
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[33m%-20s\033[0m %s\n", $$1, $$2}'
 
-setup: ## Первичная настройка: создать .env из примера
-	@test -f .env || (cp .env.example .env && echo "Создан .env — заполните ключи API")
+setup: ## Настроить окружение разработки (.env)
+	@test -f .env || (cp .env.development.example .env && \
+		echo "Создан .env — заполните OPENROUTER_API_KEY")
+
+setup-prod: ## Настроить окружение production (.env.production)
+	@test -f .env.production || (cp .env.production.example .env.production && \
+		echo "Создан .env.production — замените все значения CHANGE_ME")
 
 up: setup ## Поднять окружение разработки (с локальным S3)
 	$(COMPOSE) up -d --build
@@ -75,7 +85,21 @@ frontend-lint: ## Линт и проверка типов frontend
 frontend-build: ## Сборка frontend
 	cd frontend && npm run build
 
-prod-up: ## Запустить production-конфигурацию
+prod-check: ## Проверить конфигурацию production перед запуском
+	@test -f .env.production || \
+		(echo "Нет .env.production — выполните make setup-prod"; exit 1)
+	@# Ищем заглушки только в значениях переменных, не в комментариях.
+	@! grep -nE '^[A-Z_]+=.*CHANGE_ME' .env.production || \
+		(echo ""; echo "Замените значения выше перед запуском."; exit 1)
+	@! grep -qE '^CORS_ORIGINS=.*\*' .env.production || \
+		(echo "CORS_ORIGINS не должен содержать * в production"; exit 1)
+	@! grep -qE '^DEBUG=true' .env.production || \
+		(echo "DEBUG=true в production раскрывает traceback ошибок"; exit 1)
+	@grep -qE '^COOKIE_SECURE=true' .env.production || \
+		(echo "COOKIE_SECURE должен быть true в production"; exit 1)
+	@echo "Конфигурация production заполнена"
+
+prod-up: prod-check ## Запустить production-конфигурацию
 	$(PROD) up -d --build
 
 prod-down: ## Остановить production-конфигурацию

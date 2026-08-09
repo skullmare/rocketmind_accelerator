@@ -315,3 +315,58 @@ def test_slugify_transliterates_cyrillic() -> None:
     assert slugify("Методологии продаж B2B") == "metodologii-prodazh-b2b"
     assert slugify("ООО «Ромашка»") == "ooo-romashka"
     assert slugify("!!!") == ""
+
+
+# --- Веб-поиск --------------------------------------------------------------
+
+
+def test_web_search_reads_openrouter_annotations() -> None:
+    """Источники берутся из annotations — единого формата OpenRouter.
+
+    OpenRouter приводит цитаты всех поисковых моделей к этому виду, поэтому
+    разбор не зависит от того, какая модель обслужила запрос.
+    """
+    from app.ai.tools.web_search import extract_sources
+
+    sources = extract_sources(
+        {
+            "annotations": [
+                {
+                    "type": "url_citation",
+                    "url_citation": {
+                        "url": "https://example.com/report",
+                        "title": "Отчёт по рынку",
+                    },
+                }
+            ]
+        },
+        {},
+    )
+
+    assert sources == [{"title": "Отчёт по рынку", "url": "https://example.com/report"}]
+
+
+def test_web_search_falls_back_to_legacy_fields() -> None:
+    """Прежние форматы ответа тоже разбираются — на случай смены модели."""
+    from app.ai.tools.web_search import extract_sources
+
+    sources = extract_sources({}, {"citations": ["https://example.com/a"]})
+    assert sources[0]["url"] == "https://example.com/a"
+
+
+def test_web_search_deduplicates_sources() -> None:
+    """Один и тот же URL не должен показываться пользователю дважды."""
+    from app.ai.tools.web_search import extract_sources
+
+    sources = extract_sources(
+        {"annotations": [{"url_citation": {"url": "https://a.com", "title": "A"}}]},
+        {"citations": [{"url": "https://a.com", "title": "A"}]},
+    )
+    assert len(sources) == 1
+
+
+def test_web_search_model_goes_through_openrouter() -> None:
+    """Отдельного ключа Perplexity быть не должно: поиск идёт через OpenRouter."""
+    fields = set(Settings.model_fields)
+    assert {"perplexity_api_key", "perplexity_base_url", "perplexity_model"} & fields == set()
+    assert Settings().web_search_model == "perplexity/sonar"

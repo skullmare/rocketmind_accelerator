@@ -73,17 +73,15 @@ class Settings(BaseSettings):
     # Модель служебных задач: заголовки чатов, свёртка истории диалога.
     utility_model: str = "openai/gpt-4.1-mini"
 
+    # Модель веб-поиска. `perplexity/sonar` доступна через OpenRouter, поэтому
+    # отдельная интеграция с Perplexity не нужна.
+    web_search_model: str = "perplexity/sonar"
     # Модель эмбеддингов — тоже из каталога OpenRouter.
     embedding_model: str = "openai/text-embedding-3-small"
     # Размерность должна совпадать с типом колонки `document_chunks.embedding`
     # (см. EMBEDDING_DIM). Смена модели на другую размерность требует миграции
     # и переиндексации баз знаний.
     embedding_dimensions: int = 1536
-
-    # --- WebSearch ----------------------------------------------------------
-    perplexity_api_key: str = ""
-    perplexity_base_url: str = "https://api.perplexity.ai"
-    perplexity_model: str = "sonar"
 
     # --- S3 -----------------------------------------------------------------
     # Адрес, по которому к хранилищу обращается backend.

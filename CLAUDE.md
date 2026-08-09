@@ -47,8 +47,8 @@
 | БД | PostgreSQL 16 + pgvector | Реляционные данные и вектора в одной БД — меньше движущихся частей |
 | Кэш / Pub-Sub / очереди | Redis 7 | Rate limiting, SSE fan-out, брокер задач |
 | Фоновые задачи | arq | Нативно async, работает на Redis, на порядок проще Celery |
-| AI-провайдер | OpenRouter | Единый API к языковым моделям и эмбеддингам всех вендоров |
-| WebSearch | Perplexity `sonar` | Требование; изолирован за интерфейсом `Tool` |
+| AI-провайдер | OpenRouter | Единый API: языковые модели, эмбеддинги, веб-поиск |
+| WebSearch | `perplexity/sonar` через OpenRouter | Требование; изолирован за интерфейсом `Tool` |
 | Файлы | S3 (boto3): MinIO локально, Timeweb в production | Требование; S3 API — стандарт |
 | Инфраструктура | Linux, Docker Compose | Требование |
 | Логи | structlog (JSON) | Структурные логи, корреляция по request_id/run_id |
@@ -68,7 +68,8 @@
 ├── docker-compose.yml         # dev-окружение целиком
 ├── docker-compose.override.yml # локальный S3 (MinIO) — только для разработки
 ├── docker-compose.prod.yml    # production overlay
-├── .env.example               # переменные окружения, которые нужно задать
+├── .env.development.example   # окружение разработки
+├── .env.production.example    # окружение production
 ├── Makefile                   # частые команды
 ├── docs/                      # техническая документация (см. §5)
 ├── backend/

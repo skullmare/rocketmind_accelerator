@@ -1,6 +1,11 @@
 # ---------------------------------------------------------------------------
 # Production-оверлей. Запуск:
-#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#   make prod-up
+# либо
+#   docker compose --env-file .env.production \
+#     -f docker-compose.yml -f docker-compose.prod.yml up -d
+#
+# Переменные читаются из .env.production, а не из .env разработки.
 #
 # Отличия от разработки:
 #   * нет монтирования исходников и hot-reload;
@@ -30,13 +35,14 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    env_file: [.env]
+    env_file: [.env.production]
     restart: "no"
     depends_on:
       postgres: {condition: service_healthy}
     command: sh -c "alembic upgrade head && python -m app.db.seed"
 
   api:
+    env_file: [.env.production]
     volumes: []
     ports: []
     depends_on:
@@ -54,6 +60,7 @@ services:
         limits: {memory: 2G}
 
   worker:
+    env_file: [.env.production]
     volumes: []
     depends_on:
       postgres: {condition: service_healthy}

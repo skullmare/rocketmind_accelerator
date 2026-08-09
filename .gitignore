@@ -17,11 +17,13 @@ out/
 .turbo/
 *.tsbuildinfo
 
-# Env & secrets
+# Env & secrets — примеры коммитятся, заполненные файлы нет
 .env
+.env.production
 .env.local
 .env.*.local
-!.env.example
+!.env.development.example
+!.env.production.example
 
 # Data
 postgres-data/

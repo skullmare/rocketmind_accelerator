@@ -16,7 +16,7 @@
 ## Быстрый старт
 
 ```bash
-make setup     # создаст .env из .env.example — заполните ключи API
+make setup     # создаст .env — заполните OPENROUTER_API_KEY
 make up        # поднимет всё окружение
 ```
 
@@ -25,7 +25,11 @@ make up        # поднимет всё окружение
 * Хранилище файлов (MinIO) — <http://localhost:9001>
 
 Для локального запуска нужен только `OPENROUTER_API_KEY`: база данных, Redis
-и S3-хранилище поднимаются в Docker.
+и S3-хранилище поднимаются в Docker. Через тот же ключ идут языковые модели,
+эмбеддинги и веб-поиск — других внешних сервисов настраивать не нужно.
+
+Для production: `make setup-prod` создаст `.env.production`, а `make prod-check`
+проверит его перед запуском.
 
 Первый вход: укажите email из `BOOTSTRAP_ADMIN_EMAIL` — этот пользователь
 получит права администратора платформы. Код входа в режиме разработки
@@ -41,7 +45,7 @@ make up        # поднимет всё окружение
 | Backend | Python 3.11, FastAPI, SQLAlchemy 2.0 (async), Alembic |
 | Данные | PostgreSQL 16 + pgvector, Redis 7 |
 | Фоновые задачи | arq |
-| AI | OpenRouter (модели и эмбеддинги), Perplexity Sonar |
+| AI | OpenRouter: модели, эмбеддинги и веб-поиск |
 | Файлы | S3: MinIO в разработке, Timeweb в production |
 | Инфраструктура | Docker Compose, nginx |
 

@@ -94,6 +94,7 @@ DEFAULT_TOOLS: list[dict[str, object]] = [
             "новости, информацию о компаниях и конкурентах. Возвращает сводку со ссылками "
             "на источники. Формулируй запрос конкретно, указывай рынок и период."
         ),
+        "config": {"max_tokens": 1500},
         "implementation": "web_search",
         "timeout_seconds": 60,
         "max_calls_per_run": 12,
