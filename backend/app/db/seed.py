@@ -1,9 +1,9 @@
 """Первичное наполнение системы.
 
-Заполняет то, без чего платформа не работает: модели, инструменты, агентов
-(включая Alex) и глобальную базу знаний. Скрипт идемпотентен — его можно
-запускать повторно при обновлении, существующие записи не перезаписываются,
-чтобы не затереть правки администратора.
+Заполняет то, без чего платформа не работает: роль системного администратора,
+модели, инструменты, агентов (включая Alex) и глобальную базу знаний. Скрипт
+идемпотентен — его можно запускать повторно при обновлении, существующие
+записи не перезаписываются, чтобы не затереть правки администратора.
 
 Запуск: `python -m app.db.seed`
 """
@@ -25,8 +25,10 @@ from app.db.models import (
     AIModel,
     KnowledgeBase,
     Tool,
+    User,
 )
 from app.db.session import dispose_engine, init_engine, session_scope
+from app.services.role_service import RoleService
 
 log = get_logger(__name__)
 
@@ -118,6 +120,31 @@ DEFAULT_TOOLS: list[dict[str, object]] = [
         "cost_per_call_usd": 0.0,
     },
 ]
+
+
+async def seed_system_role(session: AsyncSession, settings: Settings) -> None:
+    """Создаёт роль системного администратора и назначает её первому пользователю.
+
+    Роль существует всегда: она единственная гарантированно содержит полный
+    набор прав, и без неё после установки в систему невозможно было бы
+    войти как администратор. Получает её пользователь с адресом из
+    `BOOTSTRAP_ADMIN_EMAIL`; если он ещё не заходил в систему, роль ему
+    выдаст первый вход (`AuthService`).
+    """
+    roles = RoleService(session)
+    await roles.ensure_system_role()
+
+    email = settings.bootstrap_admin_email.strip().lower()
+    if not email:
+        return
+
+    result = await session.execute(select(User).where(User.email == email))
+    admin = result.scalar_one_or_none()
+    if admin is None:
+        log.info("seed_system_role_pending", email_domain=email.split("@")[-1])
+        return
+
+    await roles.grant_system_role(admin)
 
 
 async def seed_models(session: AsyncSession) -> dict[str, AIModel]:
@@ -234,6 +261,7 @@ async def run_seed() -> None:
 
     try:
         async with session_scope() as session:
+            await seed_system_role(session, settings)
             models = await seed_models(session)
             tools = await seed_tools(session)
             knowledge_base = await seed_global_knowledge_base(session)

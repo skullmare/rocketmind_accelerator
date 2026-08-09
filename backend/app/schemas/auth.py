@@ -26,7 +26,12 @@ class UserOut(APIModel):
     about: str | None = None
     avatar_url: str | None = None
     locale: str = "ru"
+    #: Держит системную роль — полный доступ к администрированию.
     is_platform_admin: bool = False
+    #: Права администрирования, выданные ролями пользователя. Интерфейс
+    #: показывает только те разделы админки, которые ими покрыты; настоящая
+    #: проверка всё равно выполняется на каждом маршруте API.
+    permissions: list[str] = Field(default_factory=list)
     onboarding_completed: bool = False
     created_at: datetime
 

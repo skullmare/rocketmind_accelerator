@@ -15,7 +15,11 @@ import type {
   AdminDocument,
   AdminKnowledgeBase,
   AdminModel,
+  AdminRole,
   AdminTool,
+  AdminUser,
+  AdminUserBalance,
+  AdminUserPage,
   AgentProfile,
   AuditEntry,
   Balance,
@@ -28,6 +32,8 @@ import type {
   Member,
   Message,
   Payment,
+  Permission,
+  PermissionInfo,
   PersonalBalance,
   Project,
   ProjectCreated,
@@ -418,6 +424,49 @@ export const api = {
       request<{ ok: boolean }>(`/admin/documents/${documentId}`, { method: "DELETE" }),
     reindexDocument: (documentId: string) =>
       request<{ ok: boolean }>(`/admin/documents/${documentId}/reindex`, { method: "POST" }),
+    // Доступ к администрированию: роли собираются из прав, права выдаются
+    // пользователям ролями. Список прав приходит с сервера вместе с
+    // подписями — форма роли не может разойтись с тем, что проверяет API.
+    permissions: () => request<PermissionInfo[]>("/admin/permissions"),
+    roles: () => request<AdminRole[]>("/admin/roles"),
+    createRole: (payload: {
+      name: string;
+      description?: string;
+      permissions: Permission[];
+    }) => request<AdminRole>("/admin/roles", { method: "POST", body: payload }),
+    updateRole: (
+      roleId: string,
+      payload: { name?: string; description?: string; permissions?: Permission[] },
+    ) => request<AdminRole>(`/admin/roles/${roleId}`, { method: "PATCH", body: payload }),
+    deleteRole: (roleId: string) =>
+      request<{ ok: boolean }>(`/admin/roles/${roleId}`, { method: "DELETE" }),
+
+    users: (params: { query?: string; limit?: number; offset?: number } = {}) => {
+      const search = new URLSearchParams();
+      search.set("limit", String(params.limit ?? 50));
+      search.set("offset", String(params.offset ?? 0));
+      if (params.query) search.set("query", params.query);
+      return request<AdminUserPage>(`/admin/users?${search}`);
+    },
+    /** Заменяет набор ролей пользователя целиком. */
+    setUserRoles: (userId: string, roleIds: string[]) =>
+      request<AdminUser>(`/admin/users/${userId}/roles`, {
+        method: "PUT",
+        body: { role_ids: roleIds },
+      }),
+    setUserActive: (userId: string, isActive: boolean) =>
+      request<AdminUser>(`/admin/users/${userId}/active`, {
+        method: "PATCH",
+        body: { is_active: isActive },
+      }),
+    userBalance: (userId: string) =>
+      request<AdminUserBalance>(`/admin/users/${userId}/balance`),
+    topUpUserBalance: (userId: string, amountRub: number, description?: string) =>
+      request<AdminUserBalance>(`/admin/users/${userId}/balance/topup`, {
+        method: "POST",
+        body: { amount_rub: amountRub, ...(description ? { description } : {}) },
+      }),
+
     stats: () =>
       request<{
         users: number;

@@ -1,7 +1,10 @@
-"""Административная панель: настройка всей AI-инфраструктуры.
+"""Административная панель: AI-инфраструктура, доступ и балансы.
 
-Доступ только у администратора платформы. Каждое изменение пишется в аудит.
-Важно: права администратора платформы НЕ дают доступа к данным компаний —
+Каждый маршрут закрыт своим правом (`app/core/permissions.py`), а права
+выдаются ролями: пользователь работает ровно с теми разделами, которые
+покрыты его ролями. Каждое изменение пишется в аудит.
+
+Важно: доступ к администрированию НЕ даёт доступа к данным компаний —
 здесь настраивается инфраструктура, а не читаются чужие проекты.
 """
 
@@ -17,25 +20,44 @@ from app.ai.providers.catalog import OpenRouterCatalog
 from app.api.deps import (
     AdminUser,
     AgentAvatarDep,
+    AgentsAdmin,
     AuditDep,
+    AuditViewer,
+    BillingAdmin,
     DBDep,
     FileServiceDep,
+    KnowledgeAdmin,
+    ModelsAdmin,
     RedisDep,
+    RolesAdmin,
+    RoleServiceDep,
     SettingsDep,
+    ToolsAdmin,
+    UserAdminDep,
+    UserDirectoryReader,
+    UsersAdmin,
     client_ip,
 )
 from app.core.errors import ValidationError
+from app.core.permissions import (
+    PERMISSION_DESCRIPTIONS,
+    PERMISSION_LABELS,
+    Permission,
+)
 from app.db.models import (
     Agent,
     Company,
     FilePurpose,
     Project,
+    Role,
     Run,
     Tool,
     UsageRecord,
     User,
 )
 from app.schemas.admin import (
+    AdminUserOut,
+    AdminUserPage,
     AgentIn,
     AgentKnowledgeIn,
     AgentOut,
@@ -46,18 +68,28 @@ from app.schemas.admin import (
     AIModelUpdateIn,
     AuditLogOut,
     AuditPage,
+    BalanceTopUpIn,
     CatalogModelOut,
     DocumentFromFileIn,
     DocumentOut,
     KnowledgeBaseIn,
     KnowledgeBaseOut,
+    PermissionOut,
     PlatformStatsOut,
+    RoleIn,
+    RoleOut,
+    RoleRefOut,
+    RoleUpdateIn,
     StoredFileOut,
     SyncResultOut,
     ToolIn,
     ToolOut,
     ToolUpdateIn,
+    UserActiveIn,
+    UserBalanceOut,
+    UserRolesIn,
 )
+from app.schemas.billing import PersonalBalanceEntryOut
 from app.schemas.common import OkResponse
 from app.services.admin_service import (
     AgentAdminService,
@@ -67,6 +99,7 @@ from app.services.admin_service import (
 )
 from app.services.agent_avatar_service import AvatarVariant
 from app.services.audit_service import AuditAction
+from app.services.user_admin_service import UserRow
 from app.workers.queue import enqueue_document_ingestion
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -98,6 +131,21 @@ def to_agent_out(agent: Agent) -> AgentOut:
     return payload
 
 
+def _to_role_out(role: Role, user_count: int) -> RoleOut:
+    """DTO роли вместе с числом её держателей."""
+    payload = RoleOut.model_validate(role)
+    payload.user_count = user_count
+    return payload
+
+
+def _to_user_out(row: UserRow) -> AdminUserOut:
+    """DTO пользователя вместе с ролями и остатком личного баланса."""
+    payload = AdminUserOut.model_validate(row.user)
+    payload.roles = [RoleRefOut.model_validate(role) for role in row.roles]
+    payload.balance_rub = round(float(row.balance_rub), 2)
+    return payload
+
+
 AgentAdminDep = Annotated[AgentAdminService, Depends(get_agent_admin)]
 ToolAdminDep = Annotated[ToolAdminService, Depends(get_tool_admin)]
 ModelAdminDep = Annotated[ModelAdminService, Depends(get_model_admin)]
@@ -108,7 +156,7 @@ KnowledgeAdminDep = Annotated[KnowledgeAdminService, Depends(get_knowledge_admin
 
 
 @router.get("/agents", response_model=list[AgentOut])
-async def list_agents(admin: AdminUser, agents: AgentAdminDep) -> list[AgentOut]:
+async def list_agents(admin: AgentsAdmin, agents: AgentAdminDep) -> list[AgentOut]:
     return [to_agent_out(agent) for agent in await agents.list_all()]
 
 
@@ -116,7 +164,7 @@ async def list_agents(admin: AdminUser, agents: AgentAdminDep) -> list[AgentOut]
 async def create_agent(
     payload: AgentIn,
     request: Request,
-    admin: AdminUser,
+    admin: AgentsAdmin,
     agents: AgentAdminDep,
     audit: AuditDep,
 ) -> AgentOut:
@@ -137,7 +185,7 @@ async def create_agent(
 
 
 @router.get("/agents/{agent_id}", response_model=AgentOut)
-async def get_agent(agent_id: UUID, admin: AdminUser, agents: AgentAdminDep) -> AgentOut:
+async def get_agent(agent_id: UUID, admin: AgentsAdmin, agents: AgentAdminDep) -> AgentOut:
     return to_agent_out(await agents.get(agent_id))
 
 
@@ -146,7 +194,7 @@ async def update_agent(
     agent_id: UUID,
     payload: AgentUpdateIn,
     request: Request,
-    admin: AdminUser,
+    admin: AgentsAdmin,
     agents: AgentAdminDep,
     audit: AuditDep,
 ) -> AgentOut:
@@ -167,7 +215,7 @@ async def update_agent(
 async def delete_agent(
     agent_id: UUID,
     request: Request,
-    admin: AdminUser,
+    admin: AgentsAdmin,
     agents: AgentAdminDep,
     audit: AuditDep,
 ) -> OkResponse:
@@ -191,7 +239,7 @@ async def set_agent_avatar(
     agent_id: UUID,
     variant: AvatarVariant,
     request: Request,
-    admin: AdminUser,
+    admin: AgentsAdmin,
     agents: AgentAdminDep,
     avatars: AgentAvatarDep,
     audit: AuditDep,
@@ -223,7 +271,7 @@ async def clear_agent_avatar(
     agent_id: UUID,
     variant: AvatarVariant,
     request: Request,
-    admin: AdminUser,
+    admin: AgentsAdmin,
     agents: AgentAdminDep,
     avatars: AgentAvatarDep,
     audit: AuditDep,
@@ -244,7 +292,7 @@ async def clear_agent_avatar(
 
 @router.put("/agents/{agent_id}/tools", response_model=AgentOut)
 async def set_agent_tools(
-    agent_id: UUID, payload: AgentToolsIn, admin: AdminUser, agents: AgentAdminDep
+    agent_id: UUID, payload: AgentToolsIn, admin: AgentsAdmin, agents: AgentAdminDep
 ) -> AgentOut:
     """Заменяет набор инструментов агента переданным списком."""
     return to_agent_out(await agents.set_tools(agent_id, payload.tool_ids))
@@ -252,7 +300,7 @@ async def set_agent_tools(
 
 @router.put("/agents/{agent_id}/knowledge", response_model=AgentOut)
 async def set_agent_knowledge(
-    agent_id: UUID, payload: AgentKnowledgeIn, admin: AdminUser, agents: AgentAdminDep
+    agent_id: UUID, payload: AgentKnowledgeIn, admin: AgentsAdmin, agents: AgentAdminDep
 ) -> AgentOut:
     """Заменяет набор баз знаний агента переданным списком."""
     return to_agent_out(await agents.set_knowledge_bases(agent_id, payload.knowledge_base_ids))
@@ -262,12 +310,12 @@ async def set_agent_knowledge(
 
 
 @router.get("/tools", response_model=list[ToolOut])
-async def list_tools(admin: AdminUser, tools: ToolAdminDep) -> list[ToolOut]:
+async def list_tools(admin: ToolsAdmin, tools: ToolAdminDep) -> list[ToolOut]:
     return [ToolOut.model_validate(tool) for tool in await tools.list_all()]
 
 
 @router.get("/tools/implementations", response_model=list[str])
-async def list_tool_implementations(admin: AdminUser, tools: ToolAdminDep) -> list[str]:
+async def list_tool_implementations(admin: ToolsAdmin, tools: ToolAdminDep) -> list[str]:
     """Доступные реализации инструментов (для выпадающего списка в UI)."""
     return tools.available_implementations()
 
@@ -276,7 +324,7 @@ async def list_tool_implementations(admin: AdminUser, tools: ToolAdminDep) -> li
 async def create_tool(
     payload: ToolIn,
     request: Request,
-    admin: AdminUser,
+    admin: ToolsAdmin,
     tools: ToolAdminDep,
     audit: AuditDep,
 ) -> ToolOut:
@@ -297,7 +345,7 @@ async def update_tool(
     tool_id: UUID,
     payload: ToolUpdateIn,
     request: Request,
-    admin: AdminUser,
+    admin: ToolsAdmin,
     tools: ToolAdminDep,
     audit: AuditDep,
 ) -> ToolOut:
@@ -316,7 +364,7 @@ async def update_tool(
 async def delete_tool(
     tool_id: UUID,
     request: Request,
-    admin: AdminUser,
+    admin: ToolsAdmin,
     tools: ToolAdminDep,
     audit: AuditDep,
 ) -> OkResponse:
@@ -346,14 +394,14 @@ CatalogDep = Annotated[OpenRouterCatalog, Depends(get_model_catalog)]
 
 
 @router.get("/models", response_model=list[AIModelOut])
-async def list_models(admin: AdminUser, models: ModelAdminDep) -> list[AIModelOut]:
+async def list_models(admin: ModelsAdmin, models: ModelAdminDep) -> list[AIModelOut]:
     """Модели, подключённые к платформе и доступные для назначения агентам."""
     return [AIModelOut.model_validate(model) for model in await models.list_all()]
 
 
 @router.get("/models/catalog", response_model=list[CatalogModelOut])
 async def model_catalog(
-    admin: AdminUser,
+    admin: ModelsAdmin,
     models: ModelAdminDep,
     catalog: CatalogDep,
     query: str | None = Query(default=None, max_length=120),
@@ -378,7 +426,7 @@ async def model_catalog(
 async def import_model(
     payload: AIModelImportIn,
     request: Request,
-    admin: AdminUser,
+    admin: ModelsAdmin,
     models: ModelAdminDep,
     catalog: CatalogDep,
     audit: AuditDep,
@@ -406,7 +454,7 @@ async def import_model(
 @router.post("/models/sync", response_model=SyncResultOut)
 async def sync_model_prices(
     request: Request,
-    admin: AdminUser,
+    admin: ModelsAdmin,
     models: ModelAdminDep,
     catalog: CatalogDep,
     audit: AuditDep,
@@ -428,7 +476,7 @@ async def update_model(
     model_id: UUID,
     payload: AIModelUpdateIn,
     request: Request,
-    admin: AdminUser,
+    admin: ModelsAdmin,
     models: ModelAdminDep,
     audit: AuditDep,
 ) -> AIModelOut:
@@ -447,7 +495,7 @@ async def update_model(
 async def delete_model(
     model_id: UUID,
     request: Request,
-    admin: AdminUser,
+    admin: ModelsAdmin,
     models: ModelAdminDep,
     audit: AuditDep,
 ) -> OkResponse:
@@ -467,7 +515,7 @@ async def delete_model(
 
 @router.get("/knowledge-bases", response_model=list[KnowledgeBaseOut])
 async def list_knowledge_bases(
-    admin: AdminUser, knowledge: KnowledgeAdminDep
+    admin: KnowledgeAdmin, knowledge: KnowledgeAdminDep
 ) -> list[KnowledgeBaseOut]:
     return [KnowledgeBaseOut.model_validate(base) for base in await knowledge.list_bases()]
 
@@ -478,7 +526,7 @@ async def list_knowledge_bases(
 async def create_knowledge_base(
     payload: KnowledgeBaseIn,
     request: Request,
-    admin: AdminUser,
+    admin: KnowledgeAdmin,
     knowledge: KnowledgeAdminDep,
     audit: AuditDep,
 ) -> KnowledgeBaseOut:
@@ -499,7 +547,7 @@ async def create_knowledge_base(
 async def delete_knowledge_base(
     base_id: UUID,
     request: Request,
-    admin: AdminUser,
+    admin: KnowledgeAdmin,
     knowledge: KnowledgeAdminDep,
     audit: AuditDep,
 ) -> OkResponse:
@@ -516,7 +564,7 @@ async def delete_knowledge_base(
 
 @router.get("/knowledge-bases/{base_id}/documents", response_model=list[DocumentOut])
 async def list_documents(
-    base_id: UUID, admin: AdminUser, knowledge: KnowledgeAdminDep
+    base_id: UUID, admin: KnowledgeAdmin, knowledge: KnowledgeAdminDep
 ) -> list[DocumentOut]:
     return [
         DocumentOut.model_validate(document) for document in await knowledge.list_documents(base_id)
@@ -531,7 +579,7 @@ async def list_documents(
 async def upload_document(
     base_id: UUID,
     request: Request,
-    admin: AdminUser,
+    admin: KnowledgeAdmin,
     knowledge: KnowledgeAdminDep,
     files: FileServiceDep,
     audit: AuditDep,
@@ -542,9 +590,10 @@ async def upload_document(
 
     Возвращает 202: индексация идёт в фоне, статус документа обновится сам.
     """
+    # Отдельной проверки на глобальную базу знаний здесь больше нет: весь
+    # раздел закрыт правом «Управление базами знаний», и держатель этого
+    # права распоряжается базами платформы наравне с базами компаний.
     base = await knowledge.get_base(base_id)
-    if base.company_id is None and not admin.is_platform_admin:
-        raise ValidationError("Глобальные базы знаний доступны только администратору")
 
     data = await upload.read()
     stored = await files.upload(
@@ -583,7 +632,7 @@ async def upload_document(
 
 @router.get("/knowledge-bases/{base_id}/available-files", response_model=list[StoredFileOut])
 async def list_reusable_files(
-    base_id: UUID, admin: AdminUser, knowledge: KnowledgeAdminDep
+    base_id: UUID, admin: KnowledgeAdmin, knowledge: KnowledgeAdminDep
 ) -> list[StoredFileOut]:
     """Ранее загруженные файлы, которые можно подключить к этой базе знаний.
 
@@ -615,7 +664,7 @@ async def attach_existing_document(
     base_id: UUID,
     payload: DocumentFromFileIn,
     request: Request,
-    admin: AdminUser,
+    admin: KnowledgeAdmin,
     knowledge: KnowledgeAdminDep,
     audit: AuditDep,
 ) -> DocumentOut:
@@ -641,7 +690,7 @@ async def attach_existing_document(
 async def delete_document(
     document_id: UUID,
     request: Request,
-    admin: AdminUser,
+    admin: KnowledgeAdmin,
     knowledge: KnowledgeAdminDep,
     audit: AuditDep,
 ) -> OkResponse:
@@ -657,17 +706,226 @@ async def delete_document(
 
 
 @router.post("/documents/{document_id}/reindex", response_model=OkResponse)
-async def reindex_document(document_id: UUID, admin: AdminUser) -> OkResponse:
+async def reindex_document(document_id: UUID, admin: KnowledgeAdmin) -> OkResponse:
     """Повторно индексирует документ (после смены параметров базы знаний)."""
     await enqueue_document_ingestion(document_id)
     return OkResponse(message="Переиндексация запущена")
+
+
+# --- Роли и права -----------------------------------------------------------
+
+
+@router.get("/permissions", response_model=list[PermissionOut])
+async def list_permissions(admin: AdminUser) -> list[PermissionOut]:
+    """Полный список прав с подписями для формы роли.
+
+    Доступен любому администратору: без него нельзя показать, какие права
+    выданы пользователю, — а собрать роль всё равно может только держатель
+    права «Управление ролями».
+    """
+    return [
+        PermissionOut(
+            key=permission.value,
+            label=PERMISSION_LABELS[permission],
+            description=PERMISSION_DESCRIPTIONS[permission],
+        )
+        for permission in Permission
+    ]
+
+
+@router.get("/roles", response_model=list[RoleOut])
+async def list_roles(admin: AdminUser, roles: RoleServiceDep) -> list[RoleOut]:
+    """Роли платформы вместе с числом держателей."""
+    counts = await roles.user_counts()
+    return [_to_role_out(role, counts.get(role.id, 0)) for role in await roles.list_all()]
+
+
+@router.post("/roles", response_model=RoleOut, status_code=status.HTTP_201_CREATED)
+async def create_role(
+    payload: RoleIn,
+    request: Request,
+    admin: RolesAdmin,
+    roles: RoleServiceDep,
+    audit: AuditDep,
+) -> RoleOut:
+    """Создаёт роль из набора прав."""
+    role = await roles.create(payload.model_dump())
+    await audit.record(
+        AuditAction.role_created,
+        actor_user_id=admin.id,
+        target_type="role",
+        target_id=role.id,
+        ip_address=client_ip(request),
+        payload={"key": role.key, "permissions": role.permissions},
+    )
+    return _to_role_out(role, 0)
+
+
+@router.patch("/roles/{role_id}", response_model=RoleOut)
+async def update_role(
+    role_id: UUID,
+    payload: RoleUpdateIn,
+    request: Request,
+    admin: RolesAdmin,
+    roles: RoleServiceDep,
+    audit: AuditDep,
+) -> RoleOut:
+    """Обновляет роль. Системная роль защищена от изменений."""
+    role = await roles.update(role_id, payload.model_dump(exclude_unset=True))
+    counts = await roles.user_counts()
+    await audit.record(
+        AuditAction.role_updated,
+        actor_user_id=admin.id,
+        target_type="role",
+        target_id=role.id,
+        ip_address=client_ip(request),
+        payload={"key": role.key, "permissions": role.permissions},
+    )
+    return _to_role_out(role, counts.get(role.id, 0))
+
+
+@router.delete("/roles/{role_id}", response_model=OkResponse)
+async def delete_role(
+    role_id: UUID,
+    request: Request,
+    admin: RolesAdmin,
+    roles: RoleServiceDep,
+    audit: AuditDep,
+) -> OkResponse:
+    """Удаляет роль. Пользователи теряют выданные ею права."""
+    role = await roles.get(role_id)
+    key = role.key
+    await roles.delete(role_id)
+    await audit.record(
+        AuditAction.role_deleted,
+        actor_user_id=admin.id,
+        target_type="role",
+        target_id=role_id,
+        ip_address=client_ip(request),
+        payload={"key": key},
+    )
+    return OkResponse(message="Роль удалена")
+
+
+# --- Пользователи -----------------------------------------------------------
+
+
+@router.get("/users", response_model=AdminUserPage)
+async def list_users(
+    admin: UserDirectoryReader,
+    users: UserAdminDep,
+    query: str | None = Query(default=None, max_length=200),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> AdminUserPage:
+    """Пользователи платформы: роли и остаток личного баланса."""
+    rows, total = await users.list_users(query=query, limit=limit, offset=offset)
+    return AdminUserPage(
+        items=[_to_user_out(row) for row in rows],
+        total=total,
+        has_more=offset + len(rows) < total,
+    )
+
+
+@router.put("/users/{user_id}/roles", response_model=AdminUserOut)
+async def set_user_roles(
+    user_id: UUID,
+    payload: UserRolesIn,
+    request: Request,
+    admin: UsersAdmin,
+    users: UserAdminDep,
+    audit: AuditDep,
+) -> AdminUserOut:
+    """Заменяет набор ролей пользователя переданным списком.
+
+    Роли открывают доступ к админ-панели: пользователь увидит ровно те
+    разделы, которые покрыты правами выданных ролей.
+    """
+    roles = await users.set_roles(user_id, payload.role_ids, granted_by=admin.id)
+    await audit.record(
+        AuditAction.user_roles_changed,
+        actor_user_id=admin.id,
+        target_type="user",
+        target_id=user_id,
+        ip_address=client_ip(request),
+        payload={"roles": [role.key for role in roles]},
+    )
+    return _to_user_out(await users.row(user_id))
+
+
+@router.patch("/users/{user_id}/active", response_model=AdminUserOut)
+async def set_user_active(
+    user_id: UUID,
+    payload: UserActiveIn,
+    request: Request,
+    admin: UsersAdmin,
+    users: UserAdminDep,
+    audit: AuditDep,
+) -> AdminUserOut:
+    """Включает или отключает учётную запись пользователя."""
+    await users.set_active(user_id, is_active=payload.is_active, actor_id=admin.id)
+    await audit.record(
+        AuditAction.user_active_changed,
+        actor_user_id=admin.id,
+        target_type="user",
+        target_id=user_id,
+        ip_address=client_ip(request),
+        payload={"is_active": payload.is_active},
+    )
+    return _to_user_out(await users.row(user_id))
+
+
+# --- Балансы пользователей --------------------------------------------------
+
+
+@router.get("/users/{user_id}/balance", response_model=UserBalanceOut)
+async def user_balance(user_id: UUID, admin: BillingAdmin, users: UserAdminDep) -> UserBalanceOut:
+    """Личный баланс пользователя и журнал движений по нему."""
+    row = await users.row(user_id)
+    return UserBalanceOut(
+        user_id=row.user.id,
+        email=row.user.email,
+        amount_rub=round(float(row.balance_rub), 2),
+        entries=[
+            PersonalBalanceEntryOut.model_validate(entry)
+            for entry in await users.balance_entries(user_id)
+        ],
+    )
+
+
+@router.post("/users/{user_id}/balance/topup", response_model=UserBalanceOut)
+async def top_up_user_balance(
+    user_id: UUID,
+    payload: BalanceTopUpIn,
+    request: Request,
+    admin: BillingAdmin,
+    users: UserAdminDep,
+    audit: AuditDep,
+) -> UserBalanceOut:
+    """Пополняет личный баланс пользователя.
+
+    Деньги попадают на личный баланс, откуда пользователь переводит их на
+    баланс своей компании: работу агентов оплачивает компания, а не человек.
+    """
+    amount = await users.top_up_balance(
+        user_id, payload.amount_rub, description=payload.description or ""
+    )
+    await audit.record(
+        AuditAction.user_balance_credited,
+        actor_user_id=admin.id,
+        target_type="user",
+        target_id=user_id,
+        ip_address=client_ip(request),
+        payload={"amount_rub": float(payload.amount_rub), "balance_rub": float(amount)},
+    )
+    return await user_balance(user_id, admin, users)
 
 
 # --- Мониторинг -------------------------------------------------------------
 
 
 @router.get("/stats", response_model=PlatformStatsOut)
-async def platform_stats(admin: AdminUser, session: DBDep) -> PlatformStatsOut:
+async def platform_stats(admin: AuditViewer, session: DBDep) -> PlatformStatsOut:
     """Сводка по платформе для дашборда администратора."""
     from datetime import UTC, datetime, timedelta
 
@@ -694,7 +952,7 @@ async def platform_stats(admin: AdminUser, session: DBDep) -> PlatformStatsOut:
 
 @router.get("/audit", response_model=AuditPage)
 async def platform_audit(
-    admin: AdminUser,
+    admin: AuditViewer,
     audit: AuditDep,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),

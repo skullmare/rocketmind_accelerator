@@ -7,6 +7,24 @@
 
 export type CompanyRole = "owner" | "admin" | "member" | "viewer";
 
+/**
+ * Право доступа к разделу администрирования.
+ *
+ * Список закрытый и повторяет `app/core/permissions.py`: за каждым правом
+ * стоят конкретные маршруты API. Подписи приходят с сервера
+ * (`api.admin.permissions`), здесь только значения — по ним фронтенд решает,
+ * какие разделы показывать.
+ */
+export type Permission =
+  | "agents.manage"
+  | "tools.manage"
+  | "models.manage"
+  | "knowledge.manage"
+  | "roles.manage"
+  | "users.manage"
+  | "billing.manage"
+  | "audit.view";
+
 export interface User {
   id: string;
   email: string;
@@ -14,7 +32,10 @@ export interface User {
   about: string | null;
   avatar_url: string | null;
   locale: string;
+  /** Держит системную роль — полный доступ к администрированию. */
   is_platform_admin: boolean;
+  /** Права, выданные ролями. Пустой список = админ-панель недоступна. */
+  permissions: Permission[];
   onboarding_completed: boolean;
   created_at: string;
 }
@@ -523,6 +544,64 @@ export interface ReusableFile {
   size_bytes: number;
   created_at: string;
   is_attached: boolean;
+}
+
+// --- Доступ к администрированию ---------------------------------------------
+
+/** Право вместе с подписью для формы роли. Список приходит с сервера. */
+export interface PermissionInfo {
+  key: Permission;
+  label: string;
+  description: string;
+}
+
+/** Роль администрирования — именованный набор прав. */
+export interface AdminRole {
+  id: string;
+  key: string;
+  name: string;
+  description: string | null;
+  permissions: Permission[];
+  /** Системная роль: полный доступ, изменять и удалять нельзя. */
+  is_system: boolean;
+  user_count: number;
+  created_at: string;
+}
+
+/** Короткая ссылка на роль в карточке пользователя. */
+export interface AdminRoleRef {
+  id: string;
+  key: string;
+  name: string;
+  is_system: boolean;
+}
+
+/** Пользователь в административном списке. */
+export interface AdminUser {
+  id: string;
+  email: string;
+  full_name: string | null;
+  is_active: boolean;
+  is_platform_admin: boolean;
+  roles: AdminRoleRef[];
+  /** Остаток личного баланса в рублях. */
+  balance_rub: number;
+  last_login_at: string | null;
+  created_at: string;
+}
+
+export interface AdminUserPage {
+  items: AdminUser[];
+  total: number;
+  has_more: boolean;
+}
+
+/** Личный баланс пользователя и движения по нему — для админ-панели. */
+export interface AdminUserBalance {
+  user_id: string;
+  email: string;
+  amount_rub: number;
+  entries: PersonalBalanceEntry[];
 }
 
 /** Запись журнала аудита. */

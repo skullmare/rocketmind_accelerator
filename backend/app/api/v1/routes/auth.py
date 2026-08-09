@@ -12,6 +12,7 @@ from fastapi import APIRouter, Request, Response, status
 from app.api.deps import (
     ACCESS_COOKIE,
     REFRESH_COOKIE,
+    AccessDep,
     AuditDep,
     AuthServiceDep,
     CurrentUser,
@@ -23,6 +24,7 @@ from app.api.deps import (
 )
 from app.core.config import Settings
 from app.core.errors import AuthenticationError
+from app.db.models import User
 from app.schemas.auth import (
     RequestCodeIn,
     SessionOut,
@@ -35,6 +37,20 @@ from app.services.audit_service import AuditAction
 from app.services.auth_service import TokenPair
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+async def _profile(user: User, access: AccessDep) -> UserOut:
+    """Профиль вместе с правами администрирования.
+
+    Права нужны интерфейсу, чтобы показать только доступные разделы
+    админ-панели. Они всегда читаются заново из ролей: устаревший список
+    в токене означал бы, что отозванный доступ живёт до конца сессии.
+    """
+    payload = UserOut.model_validate(user)
+    payload.permissions = sorted(
+        permission.value for permission in await access.permissions_for(user)
+    )
+    return payload
 
 
 def _set_auth_cookies(response: Response, tokens: TokenPair, settings: Settings) -> None:
@@ -106,6 +122,7 @@ async def verify_code(
     audit: AuditDep,
     limiter: RateLimiterDep,
     settings: SettingsDep,
+    access: AccessDep,
 ) -> SessionOut:
     """Проверяет код и открывает сессию."""
     ip = client_ip(request)
@@ -130,12 +147,16 @@ async def verify_code(
         ip_address=ip,
         user_agent=user_agent(request),
     )
-    return SessionOut(user=UserOut.model_validate(user), is_new_user=is_new)
+    return SessionOut(user=await _profile(user, access), is_new_user=is_new)
 
 
 @router.post("/refresh", response_model=SessionOut)
 async def refresh(
-    request: Request, response: Response, auth: AuthServiceDep, settings: SettingsDep
+    request: Request,
+    response: Response,
+    auth: AuthServiceDep,
+    settings: SettingsDep,
+    access: AccessDep,
 ) -> SessionOut:
     """Обновляет пару токенов по refresh-куке."""
     token = request.cookies.get(REFRESH_COOKIE)
@@ -146,7 +167,7 @@ async def refresh(
         token, user_agent=user_agent(request), ip_address=client_ip(request)
     )
     _set_auth_cookies(response, tokens, settings)
-    return SessionOut(user=UserOut.model_validate(user))
+    return SessionOut(user=await _profile(user, access))
 
 
 @router.post("/logout", response_model=OkResponse)
@@ -174,26 +195,31 @@ async def logout(
 
 
 @router.get("/me", response_model=UserOut)
-async def me(user: CurrentUser) -> UserOut:
-    """Профиль текущего пользователя."""
-    return UserOut.model_validate(user)
+async def me(user: CurrentUser, access: AccessDep) -> UserOut:
+    """Профиль текущего пользователя вместе с правами администрирования."""
+    return await _profile(user, access)
 
 
 @router.patch("/me", response_model=UserOut)
 async def update_me(
-    payload: UpdateProfileIn, user: CurrentUser, profiles: ProfileServiceDep
+    payload: UpdateProfileIn,
+    user: CurrentUser,
+    profiles: ProfileServiceDep,
+    access: AccessDep,
 ) -> UserOut:
     """Обновляет профиль: имя, рассказ о себе, язык."""
     updated = await profiles.update_profile(
         user, full_name=payload.full_name, about=payload.about, locale=payload.locale
     )
-    return UserOut.model_validate(updated)
+    return await _profile(updated, access)
 
 
 @router.post("/me/complete-onboarding", response_model=UserOut, status_code=status.HTTP_200_OK)
-async def complete_onboarding(user: CurrentUser, profiles: ProfileServiceDep) -> UserOut:
+async def complete_onboarding(
+    user: CurrentUser, profiles: ProfileServiceDep, access: AccessDep
+) -> UserOut:
     """Отмечает онбординг завершённым."""
-    return UserOut.model_validate(await profiles.complete_onboarding(user))
+    return await _profile(await profiles.complete_onboarding(user), access)
 
 
 @router.post("/sessions/revoke-all", response_model=OkResponse)
