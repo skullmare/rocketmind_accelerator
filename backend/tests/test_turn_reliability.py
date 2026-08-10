@@ -20,13 +20,18 @@ from typing import Any
 import pytest
 
 from app.ai.agents.conversation_memory import recent_messages_query
+from app.ai.orchestration.budget import RunBudget
 from app.ai.orchestration.cancellation import (
     CancellationSignal,
     TurnCancelled,
     TurnControl,
     supervise,
 )
+from app.ai.orchestration.engine import ConversationEngine
 from app.ai.orchestration.liveness import RunHeartbeat
+from app.ai.providers.base import ToolCall
+from app.ai.tools.base import BaseTool, ToolContext, ToolResult
+from app.core.config import get_settings
 from app.db.models import MessageStatus, RunStatus
 from app.db.session import SessionGuard
 from app.services.run_recovery import RunRecoveryService
@@ -291,6 +296,84 @@ async def test_lost_run_is_closed_with_event() -> None:
     assert bus.events == ["run_failed"]
 
 
+# --- Протокол вызовов инструментов ------------------------------------------
+
+
+class _SilentPublisher:
+    async def emit(self, *_args: Any, **_kwargs: Any) -> None:
+        return
+
+    async def planning(self, *_args: Any, **_kwargs: Any) -> None:
+        return
+
+
+class _OkTool(BaseTool):
+    implementation_key = "ok_tool"
+
+    def __init__(self) -> None:
+        super().__init__(name="ok_tool", description="", config={})
+
+    @property
+    def parameters_schema(self) -> dict[str, Any]:
+        return {"type": "object", "properties": {}}
+
+    async def execute(self, _arguments: dict[str, Any], _context: ToolContext) -> ToolResult:
+        return ToolResult(content="готово", summary="готово")
+
+
+class _BrokenTool(_OkTool):
+    implementation_key = "broken_tool"
+
+    def __init__(self) -> None:
+        BaseTool.__init__(self, name="broken_tool", description="", config={})
+
+    async def execute(self, _arguments: dict[str, Any], _context: ToolContext) -> ToolResult:
+        raise RuntimeError("инструмент упал")
+
+
+def make_engine() -> ConversationEngine:
+    """Движок с заглушками: проверяется только его собственная логика."""
+    return ConversationEngine(
+        guard=SessionGuard(None),  # type: ignore[arg-type]
+        gateway=None,  # type: ignore[arg-type]
+        publisher=_SilentPublisher(),  # type: ignore[arg-type]
+        repository=None,  # type: ignore[arg-type]
+        memory=None,  # type: ignore[arg-type]
+        budget=RunBudget.from_settings(get_settings()),
+        control=make_control(_FakeRedis(), uuid.uuid4()),
+        document_builder=None,
+    )
+
+
+async def test_every_tool_call_gets_an_answer() -> None:
+    """Вызов без ответа ломает диалог с моделью на следующей же итерации.
+
+    Провайдер отвергает историю, в которой у `tool_call` нет парного ответа,
+    поэтому упавший и несуществующий инструменты обязаны вернуть текст, а не
+    исчезнуть.
+    """
+    engine = make_engine()
+    tools: dict[str, BaseTool] = {"ok_tool": _OkTool(), "broken_tool": _BrokenTool()}
+    calls = [
+        ToolCall(id="call_1", name="ok_tool", arguments={}),
+        ToolCall(id="call_2", name="broken_tool", arguments={}),
+        ToolCall(id="call_3", name="unknown_tool", arguments={}),
+    ]
+    context = ToolContext(
+        run_id=uuid.uuid4(),
+        company_id=uuid.uuid4(),
+        project_id=uuid.uuid4(),
+        agent_key="alex",
+        step_key="alex",
+    )
+
+    messages = await engine._execute_tool_calls(calls, tools, context)
+
+    assert [message.tool_call_id for message in messages] == ["call_1", "call_2", "call_3"]
+    assert all(message.content for message in messages)
+    assert "недоступен" in messages[2].content
+
+
 # --- История диалога --------------------------------------------------------
 
 
@@ -301,7 +384,17 @@ def test_history_query_skips_placeholder_answer() -> None:
     репликой диалога. Модель, увидев свою пустую реплику в конце, дописывала
     её короткой фразой вместо полноценной работы с агентами.
     """
-    sql = str(recent_messages_query(uuid.uuid4()))
+    sql = " ".join(str(recent_messages_query(uuid.uuid4())).split())
 
-    assert "messages.content != " in sql
-    assert "messages.status = " in sql
+    # Условие про пустой текст и статус относится только к ответам Alex.
+    assert "messages.role = :role_2 AND messages.status = :status_1" in sql
+    assert "messages.content != :content_1" in sql
+
+
+def test_history_query_keeps_user_message_without_text() -> None:
+    """Сообщение из одних вложений — тоже запрос, и модель обязана его увидеть."""
+    sql = " ".join(str(recent_messages_query(uuid.uuid4())).split())
+
+    # Реплика пользователя проходит по своей ветке условия, без проверок
+    # текста и статуса: иначе сообщение с одними файлами исчезло бы.
+    assert "messages.role = :role_1 OR" in sql

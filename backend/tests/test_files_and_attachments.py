@@ -60,7 +60,7 @@ def test_attachment_text_is_stored_apart_from_message_text() -> None:
 def test_model_receives_attachment_text_with_the_message() -> None:
     """Пользователю содержимое не нужно, модели — нужно."""
     message = _user_message(attachments_text="выручка выросла вдвое")
-    chat_message = ConversationMemory._to_chat_message(message)
+    chat_message = ConversationMemory.render_message(message)
 
     assert ATTACHMENTS_HEADING in chat_message.content
     assert "выручка выросла вдвое" in chat_message.content

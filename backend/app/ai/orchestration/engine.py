@@ -47,7 +47,7 @@ from uuid import UUID
 
 from app.ai.agents.alex import render_team_catalog
 from app.ai.agents.context import BusinessContext, RunMemory
-from app.ai.agents.conversation_memory import ConversationMemory
+from app.ai.agents.conversation_memory import ConversationHistory, ConversationMemory
 from app.ai.agents.guardrails import UNTRUSTED_CONTRACT, scan_agent_output
 from app.ai.agents.repository import AgentRepository, LoadedAgent
 from app.ai.agents.runtime import AgentRuntime, AgentTask
@@ -221,7 +221,7 @@ class ConversationEngine:
 
         tools = self._build_alex_tools(alex, specialists, run)
         history = await self._conversation.load(run.project_id)
-        messages = self._build_initial_messages(alex, specialists, business, history)
+        messages = self._build_initial_messages(alex, specialists, business, history, user_message)
 
         tool_context = ToolContext(
             run_id=run.id,
@@ -310,9 +310,10 @@ class ConversationEngine:
         alex: LoadedAgent,
         specialists: list[LoadedAgent],
         business: BusinessContext,
-        history: Any,
+        history: ConversationHistory,
+        user_message: Message,
     ) -> list[ChatMessage]:
-        """Собирает диалог для модели: система → конспект → история.
+        """Собирает диалог для модели: система → конспект → история → запрос.
 
         Каталог команды кладётся в системную часть, а не только в схему
         инструмента: Alex должен знать, кого он может привлечь, ещё до того,
@@ -335,8 +336,14 @@ class ConversationEngine:
         ]
         messages.extend(history.messages)
 
-        # Текущее сообщение пользователя уже входит в историю (оно сохранено
-        # до старта хода), поэтому повторно не добавляется.
+        # Обычно запрос пользователя уже в истории: он сохраняется до старта
+        # хода. Но если он туда не попал (вытеснен окном истории, свёрнут в
+        # конспект между сохранением и стартом), модель осталась бы без самой
+        # задачи и отвечала бы на предыдущую реплику. Проверка дешевле, чем
+        # разбирательство «почему Alex ответил не на то».
+        if user_message.id not in history.message_ids:
+            log.warning("trigger_message_missing_in_history", message_id=str(user_message.id))
+            messages.append(ConversationMemory.render_message(user_message))
         return messages
 
     def _build_alex_tools(
