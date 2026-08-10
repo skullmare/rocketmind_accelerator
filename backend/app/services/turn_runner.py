@@ -319,9 +319,22 @@ class TurnRunner:
             return
         except Exception as exc:  # noqa: BLE001 - у финала есть запасной путь
             log.warning("turn_finalize_failed", run_id=str(run.id), error=str(exc))
-            await self._session.rollback()
+            await self._rollback_quietly()
 
         await self._force_terminal_state(run.id, message.id, fallback)
+
+    async def _rollback_quietly(self) -> None:
+        """Пытается откатить сессию, не мешая аварийному пути.
+
+        Сессия могла стать непригодной как раз потому, что её кто-то не
+        отпустил, — тогда и откат в неё не пройдёт. Настаивать нельзя:
+        следом идёт запись финала через отдельную сессию, и ошибка отката
+        не должна её отменить.
+        """
+        try:
+            await self._session.rollback()
+        except Exception as exc:  # noqa: BLE001 - откат не обязателен для финала
+            log.warning("turn_rollback_failed", error=str(exc))
 
     async def _force_terminal_state(
         self, run_id: UUID, message_id: UUID, fallback: _Fallback
@@ -360,7 +373,7 @@ class TurnRunner:
             await self._guard.commit()
         except Exception as exc:  # noqa: BLE001 - терминальный статус уже записан
             log.warning("turn_commit_failed", error=str(exc))
-            await self._session.rollback()
+            await self._rollback_quietly()
 
     async def _persist_timeline(self, bus: EventBus, run: Run, message: Message) -> None:
         """Сворачивает события хода в пайплайн и сохраняет его в сообщении.

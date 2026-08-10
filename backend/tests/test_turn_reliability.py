@@ -298,19 +298,22 @@ async def test_young_run_is_not_recovered() -> None:
     assert run.status == RunStatus.queued
 
 
-async def test_claimed_queued_run_is_not_considered_waiting() -> None:
-    """Замок «выполняется» на ходе, который всё ещё в очереди, — плохой знак.
+async def test_just_claimed_run_is_not_recovered() -> None:
+    """Ход, только что взятый воркером, ещё не успел отметиться живым.
 
-    Воркер, забравший задачу, ставит отметку жизни в те же миллисекунды.
-    Если её нет, а замок есть, значит исполнитель умер, забрав задачу с собой:
-    повторно её уже не выполнят, и ждать нечего.
+    Замок «выполняется» появляется на мгновение раньше первой отметки. Если не
+    считать его признаком жизни, уборка закрывала бы сообщение пользователя
+    ровно в тот момент, когда работа над ним начинается.
     """
     redis = _FakeRedis()
     run = _FakeRun(status=RunStatus.queued, age_seconds=600)
-    redis.queue[default_queue_name] = {turn_job_id(run.id): 1.0}
     redis.values[f"arq:in-progress:{turn_job_id(run.id)}"] = "1"
 
-    assert await turn_is_waiting_for_worker(redis, run.id) is False  # type: ignore[arg-type]
+    assert await turn_is_waiting_for_worker(redis, run.id) is True  # type: ignore[arg-type]
+
+    session, bus = _RecoverySession([]), _RecordingBus()
+    assert await make_recovery(redis, session, bus).recover_run(run) is False  # type: ignore[arg-type]
+    assert run.status == RunStatus.queued
 
 
 async def test_queued_run_waiting_for_worker_is_not_recovered() -> None:
