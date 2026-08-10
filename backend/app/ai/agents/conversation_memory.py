@@ -18,14 +18,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import desc, select
+from sqlalchemy import Select, desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.agents.guardrails import wrap_untrusted
 from app.ai.llm.gateway import LLMGateway, ModelBinding
 from app.ai.providers.base import ChatMessage, CompletionRequest, Role
 from app.core.logging import get_logger
-from app.db.models import ConversationSummary, Message, MessageRole
+from app.db.models import ConversationSummary, Message, MessageRole, MessageStatus
 
 log = get_logger(__name__)
 
@@ -59,6 +59,33 @@ def render_attachments_block(message: Message, *, limit: int) -> str:
     return f"\n\n{ATTACHMENTS_HEADING}\n{text[:limit]}"
 
 
+def recent_messages_query(project_id: UUID) -> Select[tuple[Message]]:
+    """Хвост диалога, который передаётся модели.
+
+    Пустые и незавершённые реплики отбрасываются, и это не косметика. Ход
+    начинается с создания пустого сообщения Alex — плейсхолдера для потоковых
+    событий, — и оно попадает в историю **последним**, прямо перед вызовом
+    модели. Модель получала диалог, заканчивающийся её собственной пустой
+    репликой, и вела себя соответственно: дописывала начатое короткой фразой
+    вместо того, чтобы ответить пользователю и привлечь агентов.
+
+    По той же причине не берутся оборванные ответы прошлых ходов: их текст —
+    обрывок, а не реплика диалога.
+    """
+    return (
+        select(Message)
+        .where(
+            Message.project_id == project_id,
+            Message.role.in_([MessageRole.user, MessageRole.assistant]),
+            Message.is_compacted.is_(False),
+            Message.content != "",
+            (Message.role == MessageRole.user) | (Message.status == MessageStatus.completed),
+        )
+        .order_by(desc(Message.position))
+        .limit(RECENT_MESSAGES_WINDOW)
+    )
+
+
 @dataclass(slots=True)
 class ConversationHistory:
     """Готовая к передаче модели история диалога."""
@@ -82,16 +109,7 @@ class ConversationMemory:
     async def load(self, project_id: UUID) -> ConversationHistory:
         """Возвращает конспект и последние сообщения диалога."""
         summary = await self._load_summary(project_id)
-        rows = await self._session.execute(
-            select(Message)
-            .where(
-                Message.project_id == project_id,
-                Message.role.in_([MessageRole.user, MessageRole.assistant]),
-                Message.is_compacted.is_(False),
-            )
-            .order_by(desc(Message.position))
-            .limit(RECENT_MESSAGES_WINDOW)
-        )
+        rows = await self._session.execute(recent_messages_query(project_id))
         recent = list(reversed(rows.scalars().all()))
 
         return ConversationHistory(

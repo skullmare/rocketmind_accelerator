@@ -13,6 +13,13 @@
  * Нативный `EventSource` не используется: он не умеет отправлять куки
  * кросс-доменно в части браузеров и не даёт управлять переподключением.
  * Поэтому поток читается через `fetch` + `ReadableStream`.
+ *
+ * Отдельный инвариант — **экран обязан выйти из состояния «идёт работа»**.
+ * Поток для этого недостаточен: соединение может не открыться вовсе,
+ * оборваться навсегда или замолчать. Поэтому у хука есть второй источник
+ * правды — состояние хода на сервере. Он опрашивается только тогда, когда
+ * поток перестаёт быть надёжным (нет соединения или давно нет событий), и
+ * гасит работу, если ход на сервере уже завершён.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -23,6 +30,17 @@ import type { RunEvent, RunStatus, TimelineNode } from "@/lib/types";
 
 const MAX_RECONNECT_ATTEMPTS = 6;
 const RECONNECT_BASE_MS = 1000;
+/** Как часто сверяться с состоянием хода на сервере, когда поток замолчал. */
+const STATUS_POLL_MS = 8000;
+/** Сколько тишины в потоке считается подозрительной (heartbeat идёт чаще). */
+const SILENCE_LIMIT_MS = 45_000;
+
+const TERMINAL_STATUSES: readonly string[] = [
+  "completed",
+  "failed",
+  "cancelled",
+  "timed_out",
+];
 
 export interface StreamState {
   status: RunStatus | "connecting" | "idle";
@@ -64,6 +82,16 @@ function reduce(state: InternalState, event: RunEvent): InternalState {
     fold === state.fold ? state : { ...state, fold, timeline: fold.nodes };
 
   switch (event.type) {
+    // Служебный первый кадр: сервер сразу сообщает, чем закончился ход.
+    // Без него клиент, подключившийся к уже завершённому ходу, ждал бы
+    // события, которого больше не будет.
+    case "connected": {
+      const status = text("status");
+      return TERMINAL_STATUSES.includes(status)
+        ? settle(next, status as RunStatus)
+        : next;
+    }
+
     case "run_started":
       return { ...next, status: "running", statusLine: "Alex получил задачу" };
 
@@ -87,17 +115,22 @@ function reduce(state: InternalState, event: RunEvent): InternalState {
       return { ...next, error: text("message") };
 
     case "run_finished":
-      return { ...next, status: "completed", statusLine: "", connected: false };
+      return settle(next, "completed");
 
     case "run_failed":
-      return { ...next, status: "failed", error: text("reason"), connected: false };
+      return { ...settle(next, "failed"), error: text("reason") };
 
     case "run_cancelled":
-      return { ...next, status: "cancelled", statusLine: "", connected: false };
+      return settle(next, "cancelled");
 
     default:
       return next;
   }
+}
+
+/** Перевести состояние в терминальное: работа закончилась, что бы ни было. */
+function settle(state: InternalState, status: RunStatus): InternalState {
+  return { ...state, status, statusLine: "", connected: false };
 }
 
 export function useRunStream(runId: string | null) {
@@ -105,6 +138,10 @@ export function useRunStream(runId: string | null) {
   const [trackedRunId, setTrackedRunId] = useState<string | null>(runId);
   const lastSeqRef = useRef(0);
   const attemptsRef = useRef(0);
+  // Отметка времени последнего события. Ноль означает «событий ещё не было»;
+  // реальное значение ставится при подключении, а не во время рендера —
+  // рендер обязан оставаться чистым.
+  const lastEventAtRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
 
   // Смена хода сбрасывает состояние прямо во время рендера — это
@@ -115,6 +152,8 @@ export function useRunStream(runId: string | null) {
     setState(runId ? { ...INITIAL_STATE, status: "connecting" } : INITIAL_STATE);
   }
 
+  const settled = TERMINAL_STATUSES.includes(state.status);
+
   useEffect(() => {
     if (!runId) return;
 
@@ -122,6 +161,7 @@ export function useRunStream(runId: string | null) {
     // Сбрасываются здесь, а не во время рендера: ref — не состояние React.
     lastSeqRef.current = 0;
     attemptsRef.current = 0;
+    lastEventAtRef.current = Date.now();
 
     let cancelled = false;
 
@@ -140,6 +180,7 @@ export function useRunStream(runId: string | null) {
         }
 
         attemptsRef.current = 0;
+        lastEventAtRef.current = Date.now();
         setState((current) => ({ ...current, connected: true }));
 
         const reader = response.body.getReader();
@@ -159,6 +200,7 @@ export function useRunStream(runId: string | null) {
             .filter((event): event is RunEvent => event !== null);
           if (events.length === 0) continue;
 
+          lastEventAtRef.current = Date.now();
           for (const event of events) {
             if (event.seq) lastSeqRef.current = Math.max(lastSeqRef.current, event.seq);
           }
@@ -166,6 +208,9 @@ export function useRunStream(runId: string | null) {
           // при быстром потоке дельт это заметно снижает число перерисовок.
           setState((current) => events.reduce(reduce, current));
         }
+        // Сервер закрыл поток. Если ход при этом не выглядит завершённым,
+        // соединение восстанавливаем: закрытие могло быть обрывом прокси.
+        if (!cancelled) throw new Error("Поток закрыт сервером");
       } catch {
         if (cancelled || controller.signal.aborted) return;
 
@@ -173,11 +218,9 @@ export function useRunStream(runId: string | null) {
         // догоняя пропущенные события по последнему seq.
         attemptsRef.current += 1;
         if (attemptsRef.current > MAX_RECONNECT_ATTEMPTS) {
-          setState((current) => ({
-            ...current,
-            connected: false,
-            error: "Соединение потеряно. Обновите страницу.",
-          }));
+          // Дальше работает опрос состояния хода: он и погасит плашку
+          // работы, когда ход на сервере закончится.
+          setState((current) => ({ ...current, connected: false }));
           return;
         }
         setState((current) => ({ ...current, connected: false }));
@@ -195,23 +238,81 @@ export function useRunStream(runId: string | null) {
     };
   }, [runId]);
 
+  // Страховка на случай, когда поток молчит или не открылся: состояние хода
+  // на сервере — второй источник правды, и он всегда доходит до конца.
+  useEffect(() => {
+    if (!runId || settled) return;
+
+    const timer = setInterval(() => {
+      const since = lastEventAtRef.current;
+      const silent = since === 0 || Date.now() - since > SILENCE_LIMIT_MS;
+      if (!silent && state.connected) return;
+
+      void api.runs
+        .get(runId)
+        .then(({ run }) => {
+          if (!TERMINAL_STATUSES.includes(run.status)) return;
+          setState((current) =>
+            TERMINAL_STATUSES.includes(current.status)
+              ? current
+              : {
+                  ...settle(current, run.status),
+                  error: current.error ?? run.error_message,
+                },
+          );
+        })
+        .catch(() => undefined);
+    }, STATUS_POLL_MS);
+
+    return () => clearInterval(timer);
+  }, [runId, settled, state.connected]);
+
   const cancel = useCallback(async () => {
-    if (runId) await api.runs.cancel(runId);
+    if (!runId) return;
+    setState((current) => ({ ...current, statusLine: "Останавливаю…" }));
+    await api.runs.cancel(runId);
+    // Ход мог быть закрыт прямо сейчас — сервером, у которого не осталось
+    // исполнителя. Проверяем сразу, чтобы кнопка сработала на глазах.
+    const { run } = await api.runs.get(runId);
+    if (TERMINAL_STATUSES.includes(run.status)) {
+      setState((current) =>
+        TERMINAL_STATUSES.includes(current.status) ? current : settle(current, run.status),
+      );
+    }
   }, [runId]);
 
   return { ...state, cancel };
 }
 
-/** Разбирает один SSE-кадр вида `event: …\nid: …\ndata: {…}`. */
+/**
+ * Разбирает один SSE-кадр вида `event: …\nid: …\ndata: {…}`.
+ *
+ * Тип берётся из тела события, а при его отсутствии — из имени кадра: так
+ * читаются служебные кадры (`connected`, `heartbeat`, `stream_closed`),
+ * у которых своего поля `type` нет.
+ */
 function parseFrame(frame: string): RunEvent | null {
-  const dataLine = frame
-    .split("\n")
-    .find((line) => line.startsWith("data:"));
+  const lines = frame.split("\n");
+  const dataLine = lines.find((line) => line.startsWith("data:"));
   if (!dataLine) return null;
 
+  const eventLine = lines.find((line) => line.startsWith("event:"));
+  const eventName = eventLine ? eventLine.slice(6).trim() : "";
+
   try {
-    const parsed = JSON.parse(dataLine.slice(5).trim()) as RunEvent;
-    return parsed.type ? parsed : null;
+    const parsed = JSON.parse(dataLine.slice(5).trim()) as Partial<RunEvent> &
+      Record<string, unknown>;
+    const type = parsed.type ?? eventName;
+    if (!type) return null;
+    return {
+      seq: parsed.seq ?? 0,
+      type,
+      run_id: parsed.run_id ?? "",
+      step_key: parsed.step_key ?? null,
+      agent_key: parsed.agent_key ?? null,
+      payload: parsed.payload ?? (parsed as Record<string, unknown>),
+      ts: parsed.ts ?? new Date().toISOString(),
+    } as RunEvent;
   } catch {
     return null;
   }

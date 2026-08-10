@@ -20,21 +20,22 @@ import asyncio
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
-
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.agents.context import BusinessContext, RunMemory, StepOutcome
 from app.ai.agents.repository import LoadedAgent
-from app.ai.agents.runtime import AgentRuntime, AgentTask
+from app.ai.agents.runtime import AgentRuntime, AgentTask, StopCheck
 from app.ai.events.publisher import RunEventPublisher
 from app.ai.events.types import EventType
 from app.ai.llm.gateway import LLMGateway
 from app.ai.orchestration.budget import BudgetExceeded, RunBudget
+from app.ai.orchestration.cancellation import TurnCancelled
 from app.ai.orchestration.plan import PlanStep, ValidatedPlan
 from app.ai.tools.base import ToolContext
 from app.core.logging import get_logger
 from app.db.models import RunStep, StepStatus
+from app.db.session import SessionGuard
 
 log = get_logger(__name__)
 
@@ -58,10 +59,11 @@ class PlanExecutor:
     def __init__(
         self,
         *,
-        session: AsyncSession,
+        guard: SessionGuard,
         gateway: LLMGateway,
         publisher: RunEventPublisher,
         budget: RunBudget,
+        control: StopCheck,
         run_id: UUID,
         company_id: UUID,
         project_id: UUID,
@@ -69,10 +71,11 @@ class PlanExecutor:
         business: BusinessContext,
         memory: RunMemory,
     ) -> None:
-        self._session = session
+        self._guard = guard
         self._gateway = gateway
         self._publisher = publisher
         self._budget = budget
+        self._control = control
         self._run_id = run_id
         self._company_id = company_id
         self._project_id = project_id
@@ -86,6 +89,7 @@ class PlanExecutor:
         outcome = ExecutionOutcome()
 
         for wave_index, wave in enumerate(plan.waves, start=wave_offset):
+            self._control.raise_if_stopped()
             self._budget.check_all()
             await self._warn_if_near_limit()
 
@@ -104,9 +108,9 @@ class PlanExecutor:
             )
 
             for step, result in zip(runnable, results, strict=True):
-                if isinstance(result, BudgetExceeded):
-                    # Бюджет исчерпан — прекращаем весь план.
-                    log.warning("execution_budget_exceeded", kind=result.kind)
+                if isinstance(result, BudgetExceeded | TurnCancelled):
+                    # Бюджет исчерпан или ход остановлен — прекращаем весь план.
+                    log.warning("execution_interrupted", reason=type(result).__name__)
                     raise result
                 if isinstance(result, BaseException):
                     outcome.failed.append(step.step_key)
@@ -122,6 +126,7 @@ class PlanExecutor:
     async def _run_step(self, step: PlanStep, wave_index: int) -> StepOutcome:
         """Выполняет один шаг плана под семафором параллелизма."""
         async with self._semaphore:
+            self._control.raise_if_stopped()
             self._budget.check_all()
             self._budget.register_step()
 
@@ -163,6 +168,7 @@ class PlanExecutor:
                     knowledge_base_ids=loaded.knowledge_base_ids,
                 ),
                 tool_call_limits=loaded.tool_call_limits,
+                control=self._control,
             )
 
             cost_before = self._gateway.usage.cost_rub
@@ -178,8 +184,8 @@ class PlanExecutor:
                     self._business,
                     self._memory,
                 )
-            except BudgetExceeded:
-                await self._fail_step(record, "Исчерпан бюджет запуска")
+            except (BudgetExceeded, TurnCancelled):
+                await self._fail_step(record, "Работа остановлена")
                 raise
             except Exception as exc:  # падение шага изолируем, план продолжается
                 log.warning(
@@ -212,7 +218,7 @@ class PlanExecutor:
             record.summary = outcome.summary
             record.cost_rub = round(spent, 6)
             record.finished_at = datetime.now(UTC)
-            await self._session.flush()
+            await self._guard.flush()
 
             await self._publisher.emit(
                 EventType.agent_result,
@@ -254,18 +260,17 @@ class PlanExecutor:
             status=StepStatus.running,
             started_at=datetime.now(UTC),
         )
-        self._session.add(record)
-        await self._session.flush()
+        await self._persist(record)
         return record
 
     async def _fail_step(self, record: RunStep, message: str) -> None:
         record.status = StepStatus.failed
         record.error_message = message
         record.finished_at = datetime.now(UTC)
-        await self._session.flush()
+        await self._guard.flush()
 
     async def _mark_skipped(self, step: PlanStep) -> None:
-        self._session.add(
+        await self._persist(
             RunStep(
                 run_id=self._run_id,
                 agent_key=step.agent_key,
@@ -276,7 +281,6 @@ class PlanExecutor:
                 error_message="Пропущен: не выполнены зависимости",
             )
         )
-        await self._session.flush()
         await self._publisher.emit(
             EventType.agent_finished,
             {
@@ -287,6 +291,15 @@ class PlanExecutor:
             step_key=step.step_key,
             agent_key=step.agent_key,
         )
+
+    async def _persist(self, record: RunStep) -> None:
+        """Сохраняет запись шага. Шаги волны идут параллельно — только через guard."""
+
+        async def operation(session: Any) -> None:
+            session.add(record)
+            await session.flush()
+
+        await self._guard.run(operation)
 
     async def _warn_if_near_limit(self) -> None:
         """Предупреждает пользователя, когда запуск подходит к лимиту."""

@@ -24,6 +24,16 @@
 Alex — единственный агент, который видит диалог. Специализированные агенты
 получают только формулировку задачи и нужный контекст: это сохраняет их
 фокус, снижает стоимость и не даёт инъекции из одной ветки заражать другие.
+
+Два инварианта надёжности, которые обязан соблюдать этот модуль:
+
+  * **ход всегда заканчивается.** Каждый этап проходит через
+    `_assert_can_continue`: остановка пользователем, дедлайн и бюджет
+    проверяются перед любым значимым действием, а потоковая генерация — ещё и
+    на каждом фрагменте ответа;
+  * **работа с БД сериализована.** Делегирования идут параллельно, но одна
+    сессия не выдерживает одновременных операций, поэтому любое обращение к
+    ней проходит через `SessionGuard`.
 """
 
 from __future__ import annotations
@@ -35,8 +45,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
+from app.ai.agents.alex import render_team_catalog
 from app.ai.agents.context import BusinessContext, RunMemory
 from app.ai.agents.conversation_memory import ConversationMemory
 from app.ai.agents.guardrails import UNTRUSTED_CONTRACT, scan_agent_output
@@ -46,9 +55,10 @@ from app.ai.events.publisher import RunEventPublisher
 from app.ai.events.types import EventType
 from app.ai.llm.gateway import BudgetExhausted, LLMGateway
 from app.ai.orchestration.budget import BudgetExceeded, RunBudget
+from app.ai.orchestration.cancellation import TurnCancelled, TurnControl
 from app.ai.orchestration.executor import ExecutionOutcome, PlanExecutor
 from app.ai.orchestration.plan import ExecutionPlan, PlanValidator
-from app.ai.providers.base import ChatMessage, CompletionRequest, Role, ToolCall
+from app.ai.providers.base import ChatMessage, CompletionRequest, CompletionResult, Role, ToolCall
 from app.ai.tools.base import BaseTool, ToolContext
 from app.ai.tools.delegation import (
     CreateDocumentTool,
@@ -61,6 +71,7 @@ from app.ai.tools.workflow import RunWorkflowTool
 from app.core.errors import ExternalServiceError
 from app.core.logging import get_logger
 from app.db.models import Message, Run, RunStep, StepStatus
+from app.db.session import SessionGuard
 
 log = get_logger(__name__)
 
@@ -69,6 +80,10 @@ MAX_TURN_ITERATIONS = 12
 #: Одновременно работающих субагентов.
 MAX_PARALLEL_DELEGATIONS = 4
 MAX_TOOL_RESULT_CHARS = 16_000
+#: Сколько раз повторяется потоковый вызов, если он оборвался до первого токена.
+MAX_STREAM_ATTEMPTS = 3
+#: Инструменты, которые публикуют собственные события процесса.
+SELF_REPORTING_TOOLS = frozenset({"delegate_to_agent", "run_workflow"})
 
 
 ALEX_OPERATING_GUIDE = """КАК ТЫ РАБОТАЕШЬ
@@ -77,31 +92,47 @@ ALEX_OPERATING_GUIDE = """КАК ТЫ РАБОТАЕШЬ
 Ты — не форма для заполнения и не генератор отчётов по кнопке. Ты — партнёр,
 который разбирается в бизнесе пользователя и доводит задачи до результата.
 
-Правила ведения диалога:
-1. Если задача понятна — начинай работать, не переспрашивай очевидное.
-2. Если задача сформулирована размыто и от ответа зависит результат — задай
-   1-3 уточняющих вопроса и дождись ответа. Не выдумывай вводные за пользователя.
-3. На короткие вопросы отвечай коротко и сам. Не привлекай агентов ради
-   ответа, который ты знаешь.
-4. Прежде чем делать объёмную работу, кратко скажи, что собираешься сделать.
+У тебя есть команда специализированных агентов (список ниже). Твоя главная
+работа — не отвечать за них, а правильно поставить им задачу и свести
+результаты в решение.
 
-Когда привлекать специализированных агентов (`delegate_to_agent`):
-* задача требует глубокой проработки в конкретной области (анализ рынка,
-  финмодель, стратегия, конкуренты, MVP и т.д.);
-* нужно несколько независимых направлений одновременно — вызови нескольких
-  агентов сразу в одном ответе, они отработают параллельно;
-* НЕ делегируй, если сам можешь ответить за один абзац.
+ГЛАВНОЕ ПРАВИЛО: ПРОФИЛЬНУЮ РАБОТУ ДЕЛАЕТ ПРОФИЛЬНЫЙ АГЕНТ
+Вызывай `delegate_to_agent`, как только запрос требует содержательной работы:
+исследования, анализа, расчётов, стратегии, проектирования, планирования,
+подготовки документа или проверки гипотезы. Это норма, а не крайняя мера, и
+для этого не нужно отдельное разрешение пользователя — он уже попросил
+результат.
 
-Формулируя задачу агенту, помни: агент НЕ видит диалог. Передай в `objective`
-и `context_hint` всё необходимое — рынок, продукт, цифры, ограничения,
-результаты предыдущих агентов.
+Отвечай сам, БЕЗ агентов, только в этих случаях:
+1. приветствие, благодарность, организационная реплика;
+2. уточняющий вопрос к пользователю, без которого работу не поставить;
+3. ответ целиком содержится в истории диалога или в уже полученных
+   результатах агентов (пояснить, сократить, переформулировать);
+4. вопрос о самой платформе, твоих возможностях или составе команды.
+Во всех остальных случаях — делегируй. Сомневаешься — делегируй.
 
-План работы (`update_plan`):
-* создавай для задач из 3+ этапов, чтобы пользователь видел, что происходит;
+КАК ДЕЛЕГИРОВАТЬ
+* Несколько независимых направлений — несколько вызовов `delegate_to_agent`
+  в ОДНОМ ответе: они отработают параллельно и сэкономят время пользователя.
+* Зависимые шаги — сначала первый агент, затем следующий, которому ты
+  передашь его выводы в `context_hint`.
+* Агент НЕ видит диалог. В `objective` опиши задачу целиком, в `context_hint`
+  положи факты: рынок, продукт, цифры, ограничения, выводы прошлых агентов.
+* Не пересказывай работу агента дословно. Синтезируй: что это значит для
+  бизнеса пользователя, что делать дальше, где риск.
+* Если агент не справился — скажи об этом честно и предложи другой путь,
+  а не выдумывай результат за него.
+
+ПЕРЕД ДЕЛЕГИРОВАНИЕМ
+Одной-двумя фразами скажи пользователю, что собираешься сделать и кого
+привлекаешь. Не проси разрешения — просто начинай работать.
+
+ПЛАН РАБОТЫ (`update_plan`)
+* создавай для задач из 3+ этапов, чтобы пользователь видел ход работы;
 * обновляй статусы по мере выполнения;
 * для коротких ответов план не нужен.
 
-Документы (`create_document`):
+ДОКУМЕНТЫ (`create_document`)
 * создавай, когда результат объёмный и его нужно сохранить или отправить;
 * в чате при этом оставляй короткое резюме, а не весь документ.
 
@@ -120,35 +151,25 @@ class TurnResult:
     iterations: int = 0
 
 
-class CancellationToken:
-    """Проверка запроса на отмену хода.
+@dataclass(slots=True)
+class _StreamOutcome:
+    """Результат одной итерации потоковой генерации."""
 
-    Флаг ставится в Redis из API-инстанса, а проверяется в воркере между
-    итерациями — так отмена работает мгновенно и без опроса БД.
+    result: CompletionResult
+    emitted_text: bool
+
+
+class _StreamFailed(Exception):
+    """Потоковый вызов оборвался.
+
+    Несёт признак «часть ответа уже ушла пользователю»: он решает, можно ли
+    повторить вызов, не показав кусок текста дважды.
     """
 
-    def __init__(self, redis: Any, run_id: UUID) -> None:
-        self._redis = redis
-        self._key = f"run:cancel:{run_id}"
-
-    async def is_cancelled(self) -> bool:
-        try:
-            return bool(await self._redis.get(self._key))
-        except Exception:  # noqa: BLE001 - недоступность Redis не отменяет ход
-            return False
-
-    async def request(self, ttl_seconds: int = 3600) -> None:
-        await self._redis.setex(self._key, ttl_seconds, "1")
-
-    async def clear(self) -> None:
-        try:
-            await self._redis.delete(self._key)
-        except Exception:  # noqa: BLE001
-            return
-
-
-class TurnCancelled(Exception):
-    """Пользователь остановил выполнение хода."""
+    def __init__(self, cause: ExternalServiceError, *, emitted: bool) -> None:
+        super().__init__(cause.message)
+        self.cause = cause
+        self.emitted = emitted
 
 
 class ConversationEngine:
@@ -157,22 +178,22 @@ class ConversationEngine:
     def __init__(
         self,
         *,
-        session: AsyncSession,
+        guard: SessionGuard,
         gateway: LLMGateway,
         publisher: RunEventPublisher,
         repository: AgentRepository,
         memory: ConversationMemory,
         budget: RunBudget,
-        cancellation: CancellationToken,
+        control: TurnControl,
         document_builder: Any,
     ) -> None:
-        self._session = session
+        self._guard = guard
         self._gateway = gateway
         self._publisher = publisher
         self._repository = repository
         self._conversation = memory
         self._budget = budget
-        self._cancellation = cancellation
+        self._control = control
         self._document_builder = document_builder
 
         self._run_memory = RunMemory()
@@ -200,7 +221,7 @@ class ConversationEngine:
 
         tools = self._build_alex_tools(alex, specialists, run)
         history = await self._conversation.load(run.project_id)
-        messages = self._build_initial_messages(alex, business, history, user_message)
+        messages = self._build_initial_messages(alex, specialists, business, history)
 
         tool_context = ToolContext(
             run_id=run.id,
@@ -216,6 +237,7 @@ class ConversationEngine:
             {"message_id": str(assistant_message.id), "agent_key": alex.definition.key},
             agent_key=alex.definition.key,
         )
+        await self._publisher.planning("Alex разбирает задачу", stage="analyzing")
 
         segments: list[str] = []
         iterations = 0
@@ -224,7 +246,8 @@ class ConversationEngine:
             iterations = iteration
             await self._assert_can_continue()
 
-            result = await self._stream_assistant_turn(alex, messages, tools, assistant_message.id)
+            outcome = await self._stream_assistant_turn(alex, messages, tools, assistant_message.id)
+            result = outcome.result
             if result.content.strip():
                 segments.append(result.content.strip())
 
@@ -238,8 +261,10 @@ class ConversationEngine:
                     tool_calls=result.tool_calls,
                 )
             )
+            await self._announce_tools(result.tool_calls)
             tool_messages = await self._execute_tool_calls(result.tool_calls, tools, tool_context)
             messages.extend(tool_messages)
+            await self._publisher.planning("Alex сводит результаты", stage="synthesizing")
         else:
             log.warning("turn_iterations_exhausted", run_id=str(run.id))
             notice = (
@@ -257,34 +282,57 @@ class ConversationEngine:
             log.warning("alex_output_leak_blocked", run_id=str(run.id), rules=findings)
 
         return TurnResult(
-            content=content
-            or "Не удалось сформировать ответ. Попробуйте переформулировать запрос.",
+            content=content or self._fallback_content(),
             artifacts=self._artifacts,
             agents_used=self._agents_used,
             cost_rub=self._gateway.usage.cost_rub,
             iterations=iterations,
         )
 
+    def _fallback_content(self) -> str:
+        """Ответ на случай, когда модель не дала ни текста, ни результата.
+
+        Пустой пузырь в чате выглядит как поломка, поэтому вместо него
+        показывается то, что известно точно: работали агенты или нет.
+        """
+        if self._agents_used:
+            return (
+                "Агенты отработали, но собрать итоговый ответ не удалось. "
+                "Результаты их работы раскрываются в карточках выше — "
+                "попросите меня свести их, и я повторю."
+            )
+        return "Не удалось сформировать ответ. Попробуйте переформулировать запрос."
+
     # --- Сборка контекста ---------------------------------------------------
 
     def _build_initial_messages(
         self,
         alex: LoadedAgent,
+        specialists: list[LoadedAgent],
         business: BusinessContext,
         history: Any,
-        user_message: Message,
     ) -> list[ChatMessage]:
-        """Собирает диалог для модели: система → конспект → история → запрос."""
+        """Собирает диалог для модели: система → конспект → история.
+
+        Каталог команды кладётся в системную часть, а не только в схему
+        инструмента: Alex должен знать, кого он может привлечь, ещё до того,
+        как решит делегировать. Без этого модель по умолчанию отвечает сама.
+        """
         system_parts = [
             alex.definition.system_prompt,
             ALEX_OPERATING_GUIDE,
+            render_team_catalog(self._repository.build_capability_catalog(specialists)),
             UNTRUSTED_CONTRACT,
             business.render(),
         ]
         if summary_block := history.render_summary_block():
             system_parts.append(summary_block)
 
-        messages = [ChatMessage(role=Role.system, content="\n\n".join(system_parts))]
+        messages = [
+            ChatMessage(
+                role=Role.system, content="\n\n".join(part for part in system_parts if part)
+            )
+        ]
         messages.extend(history.messages)
 
         # Текущее сообщение пользователя уже входит в историю (оно сохранено
@@ -304,9 +352,11 @@ class ConversationEngine:
         if catalog:
             tools["delegate_to_agent"] = DelegateToAgentTool(
                 description=(
-                    "Поручи задачу специализированному агенту. Агент не видит диалог — "
-                    "опиши задачу полностью. Чтобы запустить несколько агентов "
-                    "параллельно, сделай несколько вызовов в одном ответе."
+                    "Поручи задачу специализированному агенту команды. Это основной способ "
+                    "делать содержательную работу: анализ, расчёты, исследование, стратегию, "
+                    "проектирование, планирование, подготовку документа. Агент не видит диалог — "
+                    "опиши задачу полностью. Чтобы запустить несколько агентов параллельно, "
+                    "сделай несколько вызовов в одном ответе."
                 ),
                 available_agents=catalog,
                 dispatcher=self._dispatch_delegation,
@@ -342,10 +392,11 @@ class ConversationEngine:
         )
 
         executor = PlanExecutor(
-            session=self._session,
+            guard=self._guard,
             gateway=self._gateway,
             publisher=self._publisher,
             budget=self._budget,
+            control=self._control,
             run_id=context.run_id,
             company_id=context.company_id,
             project_id=context.project_id,
@@ -389,8 +440,13 @@ class ConversationEngine:
         messages: list[ChatMessage],
         tools: dict[str, BaseTool],
         message_id: UUID,
-    ) -> Any:
-        """Одна итерация: потоковая генерация ответа Alex."""
+    ) -> _StreamOutcome:
+        """Одна итерация: потоковая генерация ответа Alex.
+
+        Обрыв соединения до первого токена повторяется: пользователь ещё
+        ничего не увидел, дублирования текста не будет. После первого токена
+        повтор запрещён — он выдал бы половину ответа дважды.
+        """
         request = CompletionRequest(
             model=alex.definition.binding.model_key,
             messages=messages,
@@ -399,8 +455,25 @@ class ConversationEngine:
             tools=[tool.to_spec() for tool in tools.values()],
         )
 
-        final = None
+        for attempt in range(1, MAX_STREAM_ATTEMPTS + 1):
+            await self._assert_can_continue()
+            try:
+                return await self._stream_once(request, alex, message_id)
+            except _StreamFailed as failure:
+                if failure.emitted or attempt == MAX_STREAM_ATTEMPTS:
+                    raise failure.cause from failure
+                log.warning("alex_stream_retry", attempt=attempt, error=str(failure))
+                await asyncio.sleep(1.5 * attempt)
+
+        raise ExternalServiceError("Модель не вернула результат")
+
+    async def _stream_once(
+        self, request: CompletionRequest, alex: LoadedAgent, message_id: UUID
+    ) -> _StreamOutcome:
+        """Один потоковый вызов модели с отправкой дельт пользователю."""
+        final: CompletionResult | None = None
         buffer: list[str] = []
+        emitted = False
         last_flush = time.monotonic()
 
         try:
@@ -410,6 +483,10 @@ class ConversationEngine:
                 context="alex:turn",
                 agent_key=alex.definition.key,
             ):
+                # Остановка проверяется на каждом фрагменте: во время длинного
+                # ответа это единственная точка, где ход вообще что-то делает.
+                self._control.raise_if_stopped()
+
                 if chunk.is_final:
                     final = chunk.final
                     break
@@ -418,19 +495,26 @@ class ConversationEngine:
                 # избыточную нагрузку на Redis и на БД событий.
                 if len(buffer) >= 12 or time.monotonic() - last_flush > 0.4:
                     await self._flush_delta(message_id, "".join(buffer))
+                    emitted = True
                     buffer.clear()
                     last_flush = time.monotonic()
-        except ExternalServiceError:
+        except ExternalServiceError as exc:
             if buffer:
                 await self._flush_delta(message_id, "".join(buffer))
-            raise
+                emitted = True
+            raise _StreamFailed(exc, emitted=emitted) from exc
 
         if buffer:
             await self._flush_delta(message_id, "".join(buffer))
+            emitted = True
 
         if final is None:
-            raise ExternalServiceError("Модель не вернула результат")
-        return final
+            raise _StreamFailed(
+                ExternalServiceError("Модель не вернула результат"), emitted=emitted
+            )
+        if final.finish_reason == "length":
+            log.warning("alex_response_truncated", model=final.model)
+        return _StreamOutcome(result=final, emitted_text=emitted)
 
     async def _flush_delta(self, message_id: UUID, text: str) -> None:
         if not text:
@@ -439,23 +523,46 @@ class ConversationEngine:
             EventType.message_delta, {"message_id": str(message_id), "text": text}
         )
 
+    async def _announce_tools(self, calls: list[ToolCall]) -> None:
+        """Показывает пользователю, чем система занята прямо сейчас."""
+        names = [
+            str(call.arguments.get("agent_key") or "").strip()
+            for call in calls
+            if call.name == "delegate_to_agent"
+        ]
+        agents = [
+            self._specialists[key].definition.name for key in names if key in self._specialists
+        ]
+        if agents:
+            message = "Работают агенты: " + ", ".join(agents)
+        else:
+            message = "Alex работает с инструментами"
+        await self._publisher.planning(message, stage="executing")
+
     async def _execute_tool_calls(
         self,
         calls: list[ToolCall],
         tools: dict[str, BaseTool],
         context: ToolContext,
     ) -> list[ChatMessage]:
-        """Выполняет вызовы инструментов, при возможности — параллельно."""
+        """Выполняет вызовы инструментов, при возможности — параллельно.
+
+        Ответ обязан быть у каждого вызова: модель, не получившая результат на
+        один из своих `tool_call`, ломает протокол диалога и на следующей
+        итерации получает ошибку провайдера.
+        """
         results = await asyncio.gather(
             *(self._execute_single_tool(call, tools, context) for call in calls),
             return_exceptions=True,
         )
 
         messages: list[ChatMessage] = []
+        fatal: BaseException | None = None
         for call, result in zip(calls, results, strict=True):
             if isinstance(result, TurnCancelled | BudgetExceeded | BudgetExhausted):
-                raise result
-            if isinstance(result, BaseException):
+                fatal = fatal or result
+                content = "Работа остановлена."
+            elif isinstance(result, BaseException):
                 log.warning("alex_tool_failed", tool=call.name, error=str(result))
                 content = "Инструмент завершился с ошибкой. Продолжай без его результата."
             else:
@@ -468,6 +575,9 @@ class ConversationEngine:
                     name=call.name,
                 )
             )
+
+        if fatal is not None:
+            raise fatal
         return messages
 
     async def _execute_single_tool(
@@ -476,10 +586,12 @@ class ConversationEngine:
         """Выполняет один инструмент с публикацией событий."""
         tool = tools.get(call.name)
         if tool is None:
-            return f"Инструмент «{call.name}» недоступен."
+            available = ", ".join(sorted(tools)) or "нет"
+            return f"Инструмент «{call.name}» недоступен. Доступны: {available}."
 
-        # Делегирование публикует собственные события — дублировать не нужно.
-        emit_tool_events = call.name != "delegate_to_agent"
+        # Делегирование и workflow публикуют собственные события — дублировать
+        # их карточкой инструмента не нужно.
+        emit_tool_events = call.name not in SELF_REPORTING_TOOLS
 
         if emit_tool_events:
             await self._publisher.emit(
@@ -498,7 +610,7 @@ class ConversationEngine:
         try:
             result = await asyncio.wait_for(
                 tool.execute(call.arguments, context),
-                timeout=float(tool.config.get("timeout_seconds", 120)),
+                timeout=self._tool_timeout(tool),
             )
         except TimeoutError:
             if emit_tool_events:
@@ -522,6 +634,18 @@ class ConversationEngine:
                 sources=result.sources,
             )
         return result.content
+
+    def _tool_timeout(self, tool: BaseTool) -> float:
+        """Таймаут вызова инструмента, но не дольше остатка времени хода.
+
+        Иначе инструмент со своим щедрым таймаутом пережил бы весь ход, и
+        остановка ждала бы его завершения.
+        """
+        configured = float(tool.config.get("timeout_seconds", 120))
+        if tool.name in SELF_REPORTING_TOOLS:
+            # Делегирование ограничено таймаутом самого агента и бюджетом хода.
+            configured = max(configured, float(self._budget.agent_timeout_seconds) + 30.0)
+        return max(min(configured, self._budget.remaining_seconds), 1.0)
 
     async def _emit_tool_finished(
         self,
@@ -597,6 +721,7 @@ class ConversationEngine:
                     knowledge_base_ids=loaded.knowledge_base_ids,
                 ),
                 tool_call_limits=loaded.tool_call_limits,
+                control=self._control,
             )
 
             started = time.monotonic()
@@ -612,24 +737,17 @@ class ConversationEngine:
                     self._business_context_for(context),
                     self._run_memory,
                 )
-            except (BudgetExceeded, BudgetExhausted):
-                await self._finish_step(step, StepStatus.failed, "Исчерпан бюджет запуска")
+            except (BudgetExceeded, BudgetExhausted, TurnCancelled):
+                await self._finish_step(step, StepStatus.failed, "Работа остановлена")
+                await self._emit_delegation_finished(
+                    step_key, definition, "failed", "Работа остановлена", started
+                )
                 raise
             except Exception as exc:  # noqa: BLE001 - падение агента не рушит ход
                 log.warning("delegation_failed", agent=request.agent_key, error=str(exc))
                 await self._finish_step(step, StepStatus.failed, str(exc)[:500])
-                await self._publisher.emit(
-                    EventType.delegation_finished,
-                    {
-                        "step_key": step_key,
-                        "agent_key": definition.key,
-                        "agent_name": definition.name,
-                        "status": "failed",
-                        "summary": "Агент не смог выполнить задачу",
-                        "duration_seconds": round(time.monotonic() - started, 2),
-                    },
-                    step_key=step_key,
-                    agent_key=definition.key,
+                await self._emit_delegation_finished(
+                    step_key, definition, "failed", "Агент не смог выполнить задачу", started
                 )
                 return DelegationOutcome(
                     agent_key=definition.key,
@@ -645,18 +763,8 @@ class ConversationEngine:
             if definition.key not in self._agents_used:
                 self._agents_used.append(definition.key)
 
-            step.status = StepStatus.completed
-            step.summary = outcome.summary
-            step.output = {
-                "content": outcome.content,
-                "highlights": outcome.highlights,
-                "data": outcome.data,
-            }
-            step.cost_rub = round(spent, 6)
-            step.finished_at = datetime.now(UTC)
-            await self._session.flush()
+            await self._complete_step(step, outcome, spent)
 
-            duration = round(time.monotonic() - started, 2)
             # Результат публикуется отдельным событием: в таймлайне это то, что
             # агент «сказал» — резюме и ключевые выводы, а не факт завершения.
             await self._publisher.emit(
@@ -670,18 +778,8 @@ class ConversationEngine:
                 step_key=step_key,
                 agent_key=definition.key,
             )
-            await self._publisher.emit(
-                EventType.delegation_finished,
-                {
-                    "step_key": step_key,
-                    "agent_key": definition.key,
-                    "agent_name": definition.name,
-                    "status": "completed",
-                    "summary": outcome.summary,
-                    "duration_seconds": duration,
-                },
-                step_key=step_key,
-                agent_key=definition.key,
+            await self._emit_delegation_finished(
+                step_key, definition, "completed", outcome.summary, started
             )
             return DelegationOutcome(
                 agent_key=definition.key,
@@ -689,6 +787,23 @@ class ConversationEngine:
                 summary=outcome.summary,
                 content=outcome.content,
             )
+
+    async def _emit_delegation_finished(
+        self, step_key: str, definition: Any, status: str, summary: str, started: float
+    ) -> None:
+        await self._publisher.emit(
+            EventType.delegation_finished,
+            {
+                "step_key": step_key,
+                "agent_key": definition.key,
+                "agent_name": definition.name,
+                "status": status,
+                "summary": summary,
+                "duration_seconds": round(time.monotonic() - started, 2),
+            },
+            step_key=step_key,
+            agent_key=definition.key,
+        )
 
     async def _create_step_record(
         self, run_id: UUID, step_key: str, loaded: LoadedAgent, request: DelegationRequest
@@ -703,15 +818,31 @@ class ConversationEngine:
             status=StepStatus.running,
             started_at=datetime.now(UTC),
         )
-        self._session.add(step)
-        await self._session.flush()
+
+        async def persist(session: Any) -> None:
+            session.add(step)
+            await session.flush()
+
+        await self._guard.run(persist)
         return step
+
+    async def _complete_step(self, step: RunStep, outcome: Any, spent: float) -> None:
+        step.status = StepStatus.completed
+        step.summary = outcome.summary
+        step.output = {
+            "content": outcome.content,
+            "highlights": outcome.highlights,
+            "data": outcome.data,
+        }
+        step.cost_rub = round(spent, 6)
+        step.finished_at = datetime.now(UTC)
+        await self._guard.flush()
 
     async def _finish_step(self, step: RunStep, status: str, error: str | None) -> None:
         step.status = status
         step.error_message = error
         step.finished_at = datetime.now(UTC)
-        await self._session.flush()
+        await self._guard.flush()
 
     def _business_context_for(self, context: ToolContext) -> BusinessContext:
         """Бизнес-контекст хода, зафиксированный при старте."""
@@ -742,7 +873,6 @@ class ConversationEngine:
         return artifact
 
     async def _assert_can_continue(self) -> None:
-        """Проверяет отмену и бюджет перед каждым значимым действием."""
-        if await self._cancellation.is_cancelled():
-            raise TurnCancelled("Выполнение остановлено пользователем")
+        """Проверяет остановку и бюджет перед каждым значимым действием."""
+        self._control.raise_if_stopped()
         self._budget.check_all()

@@ -19,6 +19,7 @@ from app.api.deps import (
     ProjectServiceDep,
     ProjectWrite,
     RateLimiterDep,
+    RunRecoveryDep,
     SettingsDep,
     client_ip,
 )
@@ -261,12 +262,22 @@ async def send_message(
 
 
 @router.get("/projects/{project_id}/active-run", response_model=ActiveRunOut)
-async def active_run(context: ProjectRead, conversations: ConversationServiceDep) -> ActiveRunOut:
+async def active_run(
+    context: ProjectRead,
+    conversations: ConversationServiceDep,
+    recovery: RunRecoveryDep,
+) -> ActiveRunOut:
     """Текущий активный ход, если он есть.
 
     Нужен клиенту при перезагрузке страницы, чтобы заново подписаться на поток
     незавершённого хода и не потерять ответ Alex.
+
+    Здесь же закрывается потерянный ход: именно этот запрос открывает экран
+    проекта, и подписываться на поток мёртвого хода бессмысленно — интерфейс
+    остался бы с вечной плашкой работы.
     """
     project, _ = context
     run = await conversations.find_active_run(project.id)
+    if run is not None and await recovery.recover_run(run):
+        return ActiveRunOut(run_id=None, status=None)
     return ActiveRunOut(run_id=run.id if run else None, status=run.status if run else None)

@@ -45,7 +45,8 @@ const SUGGESTIONS = [
   "Составь маркетинговую стратегию с бюджетом",
 ];
 
-const TERMINAL_STATUSES = ["completed", "failed", "cancelled"];
+/** Статусы, после которых ход больше ничего не сделает. */
+const TERMINAL_STATUSES = ["completed", "failed", "cancelled", "timed_out"];
 
 /**
  * Как часто перечитывать историю, пока сервер дописывает ответ.
@@ -115,10 +116,13 @@ export default function ProjectChatPage() {
     (message) => message.id === stream.messageId && message.status !== "streaming",
   );
 
-  // Ход отпускается только после того, как сервер отдал сохранённый ответ.
+  // Ход отпускается после того, как сервер отдал сохранённый ответ.
   // Сохранение происходит уже после события о завершении, и без этой проверки
   // сообщение на мгновение исчезало бы с экрана и появлялось заново.
-  if (activeRunId && settled && savedAnswer) {
+  // Ждать нечего, если сообщения у хода так и не появилось: ход оборвался
+  // раньше первого токена, и ждать его ответ бессмысленно — иначе экран
+  // остался бы привязанным к мёртвому ходу.
+  if (activeRunId && settled && (savedAnswer || !stream.messageId)) {
     setActiveRunId(null);
   }
 

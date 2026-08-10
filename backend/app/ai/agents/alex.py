@@ -43,6 +43,32 @@ class AgentCapability:
         )
 
 
+def render_team_catalog(capabilities: list[AgentCapability]) -> str:
+    """Каталог команды для системной части промпта Alex.
+
+    Каталог кладётся в промпт, а не только в схему инструмента: модель выбирает
+    исполнителя тем охотнее, чем раньше узнаёт, что он вообще существует.
+    Агенты сгруппированы по категориям — так короткий список читается как
+    структура компетенций, а не как перечень ключей.
+    """
+    if not capabilities:
+        return ""
+
+    by_category: dict[str, list[AgentCapability]] = {}
+    for capability in capabilities:
+        by_category.setdefault(capability.category, []).append(capability)
+
+    blocks = [
+        f"[{category}]\n" + "\n".join(item.render() for item in items)
+        for category, items in by_category.items()
+    ]
+    return (
+        "ТВОЯ КОМАНДА\n"
+        "Каждого из них ты вызываешь через `delegate_to_agent`, указав ключ агента.\n\n"
+        + "\n\n".join(blocks)
+    )
+
+
 async def generate_conversation_title(
     gateway: LLMGateway, binding: ModelBinding, first_message: str
 ) -> str:

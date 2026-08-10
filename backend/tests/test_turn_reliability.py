@@ -1,0 +1,307 @@
+"""Тесты надёжности хода Alex.
+
+Каждый тест закрывает конкретный сценарий, в котором пользователь оставался
+с вечной плашкой «Alex думает»:
+
+  * параллельные агенты рвали общую сессию БД, и ход падал без финала;
+  * кнопка «Остановить» ставила флаг, который никто не читал;
+  * зависший вызов не прерывался ничем;
+  * умерший воркер навсегда оставлял ход в статусе «выполняется»;
+  * пустой плейсхолдер ответа попадал модели в историю диалога.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from app.ai.agents.conversation_memory import recent_messages_query
+from app.ai.orchestration.cancellation import (
+    CancellationSignal,
+    TurnCancelled,
+    TurnControl,
+    supervise,
+)
+from app.ai.orchestration.liveness import RunHeartbeat
+from app.db.models import MessageStatus, RunStatus
+from app.db.session import SessionGuard
+from app.services.run_recovery import RunRecoveryService
+
+
+class _FakeRedis:
+    """Минимальный Redis: только то, что нужно флагу и признаку жизни."""
+
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+
+    async def setex(self, key: str, _ttl: int, value: str) -> None:
+        self.values[key] = value
+
+    async def get(self, key: str) -> str | None:
+        return self.values.get(key)
+
+    async def delete(self, key: str) -> None:
+        self.values.pop(key, None)
+
+
+# --- Сессия под параллельной нагрузкой --------------------------------------
+
+
+class _StrictSession:
+    """Сессия, которая падает при одновременном обращении.
+
+    Так ведут себя настоящие `AsyncSession` и asyncpg: две корутины на одном
+    соединении получают ошибку, после которой сессия непригодна.
+    """
+
+    def __init__(self) -> None:
+        self.busy = False
+        self.operations = 0
+
+    async def write(self) -> None:
+        if self.busy:
+            raise RuntimeError("another operation is in progress")
+        self.busy = True
+        await asyncio.sleep(0)  # точка переключения между корутинами
+        self.operations += 1
+        self.busy = False
+
+
+async def test_guard_serializes_parallel_writes() -> None:
+    """Параллельные делегирования не должны рвать общую сессию хода."""
+    session = _StrictSession()
+    guard = SessionGuard(session)  # type: ignore[arg-type]
+
+    await asyncio.gather(*(guard.run(lambda s: s.write()) for _ in range(20)))
+
+    assert session.operations == 20
+
+
+async def test_guard_finishes_write_despite_cancellation() -> None:
+    """Отмена хода не должна обрывать запись на полпути."""
+    session = _StrictSession()
+    guard = SessionGuard(session)  # type: ignore[arg-type]
+    started = asyncio.Event()
+
+    async def slow_write(target: Any) -> None:
+        started.set()
+        await asyncio.sleep(0.05)
+        await target.write()
+
+    task = asyncio.create_task(guard.run(slow_write))
+    await started.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.1)
+    assert session.operations == 1
+
+
+# --- Остановка хода ---------------------------------------------------------
+
+
+def make_control(redis: _FakeRedis, run_id: uuid.UUID, *, timeout: int = 60) -> TurnControl:
+    return TurnControl(
+        signal=CancellationSignal(redis, run_id),
+        heartbeat=RunHeartbeat(redis, run_id),
+        timeout_seconds=timeout,
+    )
+
+
+async def test_cancel_flag_stops_turn() -> None:
+    """Нажатая кнопка доходит до воркера и прерывает работу."""
+    redis = _FakeRedis()
+    run_id = uuid.uuid4()
+
+    async with make_control(redis, run_id) as control:
+        assert control.stopped is False
+        await CancellationSignal(redis, run_id).request()
+        await control.wait_stopped()
+
+        with pytest.raises(TurnCancelled) as error:
+            control.raise_if_stopped()
+    assert error.value.kind == "user"
+
+
+async def test_deadline_stops_turn() -> None:
+    """Предельное время хода останавливает работу без участия пользователя."""
+    redis = _FakeRedis()
+    async with make_control(redis, uuid.uuid4(), timeout=0) as control:
+        with pytest.raises(TurnCancelled) as error:
+            control.raise_if_stopped()
+    assert error.value.kind == "timeout"
+
+
+async def test_control_marks_run_alive() -> None:
+    """Пока ход выполняется, у него есть признак жизни."""
+    redis = _FakeRedis()
+    run_id = uuid.uuid4()
+    heartbeat = RunHeartbeat(redis, run_id)
+
+    async with make_control(redis, run_id):
+        assert await heartbeat.is_alive() is True
+
+    # После завершения хода отметка снимается — иначе «Остановить» на
+    # осиротевшем ходе не найдёт, что закрывать.
+    assert redis.values.get(f"run:alive:{run_id}") is None
+
+
+async def test_supervisor_lets_turn_stop_itself() -> None:
+    """Кооперативная остановка не превращается в жёсткую: ход сворачивается сам."""
+    redis = _FakeRedis()
+    run_id = uuid.uuid4()
+
+    async with make_control(redis, run_id) as control:
+
+        async def turn() -> str:
+            for _ in range(100):
+                control.raise_if_stopped()
+                await asyncio.sleep(0.01)
+            return "не должно дойти сюда"
+
+        await CancellationSignal(redis, run_id).request()
+        with pytest.raises(TurnCancelled):
+            await supervise(turn(), control)
+
+
+async def test_supervisor_kills_hung_turn() -> None:
+    """Ход, не реагирующий на остановку, снимается принудительно."""
+    from app.ai.orchestration import cancellation
+
+    redis = _FakeRedis()
+    run_id = uuid.uuid4()
+    original_grace = cancellation.GRACE_SECONDS
+    cancellation.GRACE_SECONDS = 0.05
+    hung = asyncio.Event()
+
+    async def never_ends() -> None:
+        hung.set()
+        await asyncio.sleep(3600)
+
+    try:
+        async with make_control(redis, run_id) as control:
+            await CancellationSignal(redis, run_id).request()
+            with pytest.raises(TurnCancelled) as error:
+                await supervise(never_ends(), control)
+    finally:
+        cancellation.GRACE_SECONDS = original_grace
+
+    assert hung.is_set()
+    assert error.value.kind == "user"
+
+
+# --- Потерянные ходы --------------------------------------------------------
+
+
+class _FakeResult:
+    def __init__(self, items: list[Any]) -> None:
+        self._items = items
+
+    def scalars(self) -> Any:
+        return self._items
+
+
+class _RecoverySession:
+    def __init__(self, messages: list[Any]) -> None:
+        self._messages = messages
+        self.flushes = 0
+
+    async def execute(self, _statement: Any) -> _FakeResult:
+        return _FakeResult(self._messages)
+
+    async def flush(self) -> None:
+        self.flushes += 1
+
+
+class _RecordingBus:
+    def __init__(self) -> None:
+        self.events: list[str] = []
+
+    async def publish(self, _session: Any, **kwargs: Any) -> None:
+        self.events.append(kwargs["event_type"].value)
+
+
+class _FakeRun:
+    def __init__(self, *, status: str, age_seconds: int) -> None:
+        self.id = uuid.uuid4()
+        self.status = status
+        self.created_at = datetime.now(UTC) - timedelta(seconds=age_seconds)
+        self.started_at = None
+        self.finished_at: datetime | None = None
+        self.error_message: str | None = None
+
+
+class _FakeMessage:
+    def __init__(self) -> None:
+        self.status = MessageStatus.streaming
+        self.content = ""
+
+
+def make_recovery(
+    redis: _FakeRedis, session: _RecoverySession, bus: _RecordingBus
+) -> RunRecoveryService:
+    return RunRecoveryService(
+        session,  # type: ignore[arg-type]
+        redis,  # type: ignore[arg-type]
+        bus=bus,  # type: ignore[arg-type]
+        grace_seconds=60,
+    )
+
+
+async def test_live_run_is_not_recovered() -> None:
+    """Работающий ход трогать нельзя — иначе мы убьём чужую работу."""
+    redis = _FakeRedis()
+    run = _FakeRun(status=RunStatus.running, age_seconds=600)
+    await RunHeartbeat(redis, run.id).touch()
+
+    session, bus = _RecoverySession([]), _RecordingBus()
+    assert await make_recovery(redis, session, bus).recover_run(run) is False  # type: ignore[arg-type]
+    assert run.status == RunStatus.running
+    assert bus.events == []
+
+
+async def test_young_run_is_not_recovered() -> None:
+    """Только что поставленный в очередь ход ждёт своего воркера."""
+    redis = _FakeRedis()
+    run = _FakeRun(status=RunStatus.queued, age_seconds=5)
+
+    session, bus = _RecoverySession([]), _RecordingBus()
+    assert await make_recovery(redis, session, bus).recover_run(run) is False  # type: ignore[arg-type]
+    assert run.status == RunStatus.queued
+
+
+async def test_lost_run_is_closed_with_event() -> None:
+    """Ход без исполнителя закрывается, а интерфейс узнаёт об этом событием."""
+    redis = _FakeRedis()
+    run = _FakeRun(status=RunStatus.running, age_seconds=600)
+    message = _FakeMessage()
+
+    session, bus = _RecoverySession([message]), _RecordingBus()
+    assert await make_recovery(redis, session, bus).recover_run(run) is True  # type: ignore[arg-type]
+
+    assert run.status == RunStatus.timed_out
+    assert run.finished_at is not None
+    assert message.status == MessageStatus.failed
+    assert message.content
+    assert bus.events == ["run_failed"]
+
+
+# --- История диалога --------------------------------------------------------
+
+
+def test_history_query_skips_placeholder_answer() -> None:
+    """Пустое сообщение Alex не должно попадать модели в историю.
+
+    Плейсхолдер ответа создаётся до вызова модели и оказывается последней
+    репликой диалога. Модель, увидев свою пустую реплику в конце, дописывала
+    её короткой фразой вместо полноценной работы с агентами.
+    """
+    sql = str(recent_messages_query(uuid.uuid4()))
+
+    assert "messages.content != " in sql
+    assert "messages.status = " in sql

@@ -1,9 +1,11 @@
-"""Асинхронный движок и фабрика сессий SQLAlchemy."""
+"""Асинхронный движок, фабрика сессий SQLAlchemy и защита сессии от гонок."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from typing import TypeVar
 
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -16,6 +18,8 @@ from app.core.config import Settings
 
 _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
+
+T = TypeVar("T")
 
 
 def init_engine(settings: Settings) -> AsyncEngine:
@@ -51,6 +55,48 @@ async def session_scope() -> AsyncIterator[AsyncSession]:
         except Exception:
             await session.rollback()
             raise
+
+
+class SessionGuard:
+    """Единственная точка доступа к сессии хода из параллельных задач.
+
+    `AsyncSession` держит одно соединение и **не рассчитана на одновременное
+    использование**: два корутины, вошедшие в неё вместе, получают
+    `IllegalStateChangeError` (SQLAlchemy) или «another operation is in
+    progress» (asyncpg), после чего сессия непригодна до отката. В ходе Alex
+    параллельность — норма: несколько делегирований работают одновременно,
+    и каждое пишет шаг и публикует события.
+
+    Поэтому все обращения к сессии хода проходят через `run()`:
+
+      * блокировка сериализует операции — гонки становятся невозможны;
+      * `shield` не даёт отмене хода оборвать запись на полпути и оставить
+        сессию в состоянии, из которого её уже не восстановить.
+
+    Операции здесь короткие (`flush`, `commit`, точечный `select`), поэтому
+    сериализация не становится узким местом: время хода определяют вызовы
+    моделей, а не запись событий.
+    """
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+        self._lock = asyncio.Lock()
+
+    @property
+    def session(self) -> AsyncSession:
+        """Сессия напрямую — только для заведомо последовательных участков."""
+        return self._session
+
+    async def run(self, operation: Callable[[AsyncSession], Awaitable[T]]) -> T:
+        """Выполняет операцию с сессией под блокировкой и без прерывания."""
+        async with self._lock:
+            return await asyncio.shield(asyncio.ensure_future(operation(self._session)))
+
+    async def flush(self) -> None:
+        await self.run(lambda session: session.flush())
+
+    async def commit(self) -> None:
+        await self.run(lambda session: session.commit())
 
 
 async def dispose_engine() -> None:

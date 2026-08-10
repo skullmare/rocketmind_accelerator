@@ -75,27 +75,22 @@ class AgentRepository:
         agent = await self._get_by_key(key)
         return await self._build(agent) if agent is not None else None
 
-    async def build_capability_catalog(
-        self, agents: list[LoadedAgent], *, company_id: UUID
-    ) -> list[AgentCapability]:
-        """Каталог возможностей для планировщика.
+    def build_capability_catalog(self, agents: list[LoadedAgent]) -> list[AgentCapability]:
+        """Каталог возможностей, который Alex видит при выборе исполнителя.
 
-        Фильтрация по доступу (тариф компании) выполняется здесь: Alex не
-        должен даже знать об агентах, которые компании недоступны.
+        Строится из уже загруженных агентов, поэтому новый агент становится
+        доступен сразу после создания в админке — код не меняется.
         """
-        catalog: list[AgentCapability] = []
-        for loaded in agents:
-            record = loaded.record
-            catalog.append(
-                AgentCapability(
-                    key=record.key,
-                    name=record.name,
-                    description=record.description,
-                    category=record.category,
-                    capabilities=[str(item) for item in (record.capabilities or [])],
-                )
+        return [
+            AgentCapability(
+                key=loaded.record.key,
+                name=loaded.record.name,
+                description=loaded.record.description,
+                category=loaded.record.category,
+                capabilities=[str(item) for item in (loaded.record.capabilities or [])],
             )
-        return catalog
+            for loaded in agents
+        ]
 
     async def _get_by_key(self, key: str) -> Agent | None:
         result = await self._session.execute(

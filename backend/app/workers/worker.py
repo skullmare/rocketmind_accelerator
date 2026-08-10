@@ -11,6 +11,8 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
+from arq import cron
+
 from app.ai.providers.factory import create_embedding_provider
 from app.core.config import get_settings
 from app.core.logging import clear_log_context, configure_logging, get_logger
@@ -18,6 +20,7 @@ from app.core.redis import close_redis, init_redis
 from app.db.session import dispose_engine, init_engine, session_scope
 from app.knowledge.ingestion import DocumentIngestionPipeline
 from app.knowledge.vector_store import VectorStore
+from app.services.run_recovery import RunRecoveryService
 from app.services.turn_runner import TurnRunner
 from app.storage.s3 import S3Storage
 from app.workers.queue import redis_settings
@@ -53,6 +56,24 @@ async def ingest_document(ctx: dict[str, Any], document_id: str) -> None:
         clear_log_context()
 
 
+async def recover_lost_runs(ctx: dict[str, Any]) -> None:
+    """Закрывает ходы, исполнитель которых больше не отвечает.
+
+    Без этой уборки смерть воркера навсегда оставляла бы ход в статусе
+    «выполняется»: интерфейс показывал бы работу, которой нет, а проект был бы
+    заблокирован для новых сообщений.
+    """
+    try:
+        async with session_scope() as session:
+            recovered = await RunRecoveryService(session, ctx["redis_client"]).sweep()
+        if recovered:
+            log.warning("lost_runs_recovered", count=recovered)
+    except Exception as exc:  # noqa: BLE001 - уборка не должна ронять воркер
+        log.error("run_recovery_failed", error=str(exc))
+    finally:
+        clear_log_context()
+
+
 async def startup(ctx: dict[str, Any]) -> None:
     settings = get_settings()
     configure_logging(settings)
@@ -74,6 +95,9 @@ class WorkerSettings:
     """Конфигурация arq-воркера."""
 
     functions = [process_turn, ingest_document]
+    #: Уборка потерянных ходов раз в минуту. Дешёвый запрос по индексу статуса,
+    #: который в обычной ситуации не находит ничего.
+    cron_jobs = [cron(recover_lost_runs, minute=set(range(60)), run_at_startup=True)]
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = redis_settings(get_settings())

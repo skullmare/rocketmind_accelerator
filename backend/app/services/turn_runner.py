@@ -5,13 +5,25 @@
 Вся предметная логика живёт в компонентах, здесь только координация.
 
 Запускается из фонового воркера. HTTP-слой его не вызывает.
+
+Главный инвариант модуля: **ход всегда заканчивается терминальным статусом и
+финальным событием**. Пока их нет, интерфейс показывает «Alex думает» и не
+принимает новые сообщения проекта, поэтому завершение обеспечивается тремя
+рубежами:
+
+  1. `TurnControl` — отмена пользователем и предельное время хода;
+  2. `supervise()` — принудительная остановка зависшего хода;
+  3. `_finalize_safely()` — запись финала через отдельную сессию, если
+     основная стала непригодна (обрыв соединения, отмена посреди запроса).
 """
 
 from __future__ import annotations
 
 import time
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 from redis.asyncio import Redis
@@ -31,12 +43,14 @@ from app.ai.llm.circuit_breaker import CircuitBreaker
 from app.ai.llm.cost import ModelPricing
 from app.ai.llm.gateway import BudgetExhausted, LLMGateway, ModelBinding
 from app.ai.orchestration.budget import BudgetExceeded, RunBudget
-from app.ai.orchestration.engine import (
-    CancellationToken,
-    ConversationEngine,
+from app.ai.orchestration.cancellation import (
+    CancellationSignal,
     TurnCancelled,
-    TurnResult,
+    TurnControl,
+    supervise,
 )
+from app.ai.orchestration.engine import ConversationEngine, TurnResult
+from app.ai.orchestration.liveness import RunHeartbeat
 from app.ai.providers.factory import create_embedding_provider, create_llm_provider
 from app.ai.tools.registry import ToolFactory
 from app.billing.recorder import BillingUsageRecorder
@@ -56,6 +70,8 @@ from app.db.models import (
     StoredFile,
     User,
 )
+from app.db.models.enums import TERMINAL_RUN_STATUSES
+from app.db.session import SessionGuard, session_scope
 from app.knowledge.vector_store import VectorStore
 from app.services.conversation_service import ConversationService
 from app.services.document_service import DocumentService
@@ -90,6 +106,7 @@ class TurnRunner:
         storage: S3Storage,
     ) -> None:
         self._session = session
+        self._guard = SessionGuard(session)
         self._settings = settings
         self._redis = redis
         self._storage = storage
@@ -113,7 +130,7 @@ class TurnRunner:
         )
 
         bus = EventBus(self._redis)
-        publisher = RunEventPublisher(bus, self._session, run.id)
+        publisher = RunEventPublisher(bus, self._guard, run.id)
         conversation = ConversationService(
             self._session, UsageService(self._session, self._settings)
         )
@@ -149,38 +166,109 @@ class TurnRunner:
             ),
         )
 
+        control = TurnControl(
+            signal=CancellationSignal(self._redis, run.id),
+            heartbeat=RunHeartbeat(self._redis, run.id),
+            timeout_seconds=budget.timeout_seconds,
+        )
+
+        async with control:
+            try:
+                try:
+                    result = await supervise(
+                        self._run_engine(
+                            entities, gateway, publisher, budget, assistant_message, control
+                        ),
+                        control,
+                    )
+                except TurnCancelled as stop:
+                    finalizer = self._finalize_cancelled(run, assistant_message, publisher, stop)
+                except (BudgetExceeded, BudgetExhausted) as exc:
+                    finalizer = self._finalize_failure(
+                        run, assistant_message, publisher, str(exc), stage="budget"
+                    )
+                except ExternalServiceError as exc:
+                    finalizer = self._finalize_failure(
+                        run, assistant_message, publisher, exc.message, stage="provider"
+                    )
+                except Exception as exc:  # ход не должен ронять воркер
+                    log.exception("turn_failed", run_id=str(run.id), error=str(exc))
+                    finalizer = self._finalize_failure(
+                        run,
+                        assistant_message,
+                        publisher,
+                        "Внутренняя ошибка при обработке запроса",
+                        stage="internal",
+                    )
+                else:
+                    finalizer = self._finalize_success(
+                        entities, assistant_message, result, gateway, publisher, started
+                    )
+
+                await self._finalize_safely(run, assistant_message, finalizer)
+            finally:
+                # Пайплайн сохраняется в любом исходе — в том числе после
+                # отмены и ошибки: пользователь должен видеть, до какого места
+                # дошла работа.
+                await self._persist_timeline(bus, run, assistant_message)
+                self._store_run_usage(run, gateway)
+                await provider.aclose()
+                await self._commit_quietly()
+
+    async def _finalize_safely(
+        self, run: Run, message: Message, finalizer: Coroutine[Any, Any, None]
+    ) -> None:
+        """Записывает финал хода, чего бы это ни стоило.
+
+        Обычный путь — сессия хода. Если она уже непригодна (соединение
+        оборвалось, запрос был прерван жёсткой отменой), финал пишется через
+        отдельную сессию: ход, оставшийся без терминального статуса, навсегда
+        подвешивает проект в интерфейсе.
+        """
         try:
-            result = await self._run_engine(entities, gateway, publisher, budget, assistant_message)
-            await self._finalize_success(
-                entities, assistant_message, result, gateway, publisher, started
-            )
-        except TurnCancelled:
-            await self._finalize_cancelled(run, assistant_message, publisher)
-        except (BudgetExceeded, BudgetExhausted) as exc:
-            await self._finalize_failure(
-                run, assistant_message, publisher, str(exc), stage="budget"
-            )
-        except ExternalServiceError as exc:
-            await self._finalize_failure(
-                run, assistant_message, publisher, exc.message, stage="provider"
-            )
-        except Exception as exc:  # ход не должен ронять воркер
-            log.exception("turn_failed", run_id=str(run.id), error=str(exc))
-            await self._finalize_failure(
-                run,
-                assistant_message,
-                publisher,
-                "Внутренняя ошибка при обработке запроса",
-                stage="internal",
-            )
-        finally:
-            # Пайплайн сохраняется в любом исходе — в том числе после отмены и
-            # ошибки: пользователь должен видеть, до какого места дошла работа.
-            await self._persist_timeline(bus, run, assistant_message)
-            self._store_run_usage(run, gateway)
-            await provider.aclose()
-            await CancellationToken(self._redis, run.id).clear()
-            await self._session.commit()
+            await finalizer
+            return
+        except Exception as exc:  # noqa: BLE001 - у финала есть запасной путь
+            log.warning("turn_finalize_failed", run_id=str(run.id), error=str(exc))
+            await self._session.rollback()
+
+        await self._force_terminal_state(run.id, message.id)
+
+    async def _force_terminal_state(self, run_id: UUID, message_id: UUID) -> None:
+        """Аварийная запись терминального статуса через новую сессию."""
+        try:
+            async with session_scope() as session:
+                run = await session.get(Run, run_id)
+                if run is not None and run.status not in TERMINAL_RUN_STATUSES:
+                    run.status = RunStatus.failed
+                    run.error_message = "Ход прерван внутренней ошибкой"
+                    run.finished_at = datetime.now(UTC)
+                message = await session.get(Message, message_id)
+                if message is not None and message.status == MessageStatus.streaming:
+                    message.status = MessageStatus.failed
+                    if not message.content:
+                        message.content = "Работа прервана внутренней ошибкой."
+                await session.flush()
+
+                guard = SessionGuard(session)
+                await RunEventPublisher(EventBus(self._redis), guard, run_id).emit(
+                    EventType.run_failed,
+                    {
+                        "run_id": str(run_id),
+                        "reason": "Ход прерван внутренней ошибкой",
+                        "stage": "internal",
+                    },
+                )
+        except Exception as exc:  # noqa: BLE001 - дальше отвечает уборщик потерянных ходов
+            log.error("turn_force_finalize_failed", run_id=str(run_id), error=str(exc))
+
+    async def _commit_quietly(self) -> None:
+        """Фиксирует остаток изменений, не срывая завершение задачи."""
+        try:
+            await self._guard.commit()
+        except Exception as exc:  # noqa: BLE001 - терминальный статус уже записан
+            log.warning("turn_commit_failed", error=str(exc))
+            await self._session.rollback()
 
     async def _persist_timeline(self, bus: EventBus, run: Run, message: Message) -> None:
         """Сворачивает события хода в пайплайн и сохраняет его в сообщении.
@@ -205,6 +293,7 @@ class TurnRunner:
         publisher: RunEventPublisher,
         budget: RunBudget,
         assistant_message: Message,
+        control: TurnControl,
     ) -> TurnResult:
         """Готовит окружение и запускает диалоговый движок."""
         run = entities.run
@@ -216,13 +305,13 @@ class TurnRunner:
         documents = DocumentService(self._session, self._storage, self._settings)
 
         engine = ConversationEngine(
-            session=self._session,
+            guard=self._guard,
             gateway=gateway,
             publisher=publisher,
             repository=repository,
             memory=memory,
             budget=budget,
-            cancellation=CancellationToken(self._redis, run.id),
+            control=control,
             document_builder=self._make_document_builder(entities, documents),
         )
 
@@ -240,7 +329,9 @@ class TurnRunner:
             run.plan = {"items": engine.current_plan}
             await embeddings.aclose()
 
-    def _make_document_builder(self, entities: TurnEntities, documents: DocumentService):
+    def _make_document_builder(
+        self, entities: TurnEntities, documents: DocumentService
+    ) -> Callable[..., Awaitable[dict[str, object]]]:
         """Замыкание, которым движок создаёт документы."""
 
         async def build(*, title: str, content: str, kind: str) -> dict[str, object]:
@@ -376,18 +467,38 @@ class TurnRunner:
         await self._post_turn_maintenance(entities, gateway)
 
     async def _finalize_cancelled(
-        self, run: Run, assistant_message: Message, publisher: RunEventPublisher
+        self,
+        run: Run,
+        assistant_message: Message,
+        publisher: RunEventPublisher,
+        stop: TurnCancelled,
     ) -> None:
-        assistant_message.status = MessageStatus.cancelled
+        """Закрывает остановленный ход, сохраняя всё, что успело наработаться."""
+        timed_out = stop.kind == "timeout"
+        assistant_message.status = MessageStatus.failed if timed_out else MessageStatus.cancelled
         if not assistant_message.content:
-            assistant_message.content = "Выполнение остановлено."
-        run.status = RunStatus.cancelled
+            assistant_message.content = (
+                "Работа прервана: превышено время выполнения."
+                if timed_out
+                else "Выполнение остановлено."
+            )
+        run.status = RunStatus.timed_out if timed_out else RunStatus.cancelled
+        run.error_message = stop.reason[:1000] if timed_out else None
         run.finished_at = datetime.now(UTC)
         await self._session.flush()
-        await publisher.emit(
-            EventType.run_cancelled,
-            {"run_id": str(run.id), "reason": "Остановлено пользователем"},
-        )
+
+        # Оба исхода — терминальные события: интерфейс гасит плашку работы
+        # именно по ним, поэтому событие обязано уйти в любом случае.
+        if timed_out:
+            await publisher.emit(
+                EventType.run_failed,
+                {"run_id": str(run.id), "reason": stop.reason, "stage": "timeout"},
+            )
+        else:
+            await publisher.emit(
+                EventType.run_cancelled,
+                {"run_id": str(run.id), "reason": stop.reason},
+            )
 
     async def _finalize_failure(
         self,

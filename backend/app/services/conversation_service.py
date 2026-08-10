@@ -31,6 +31,7 @@ from app.db.models import (
     User,
 )
 from app.db.models.enums import TERMINAL_RUN_STATUSES
+from app.services.run_recovery import RunRecoveryService
 
 log = get_logger(__name__)
 
@@ -41,9 +42,15 @@ MAX_ATTACHMENTS = 10
 class ConversationService:
     """Работа с сообщениями проекта."""
 
-    def __init__(self, session: AsyncSession, usage: UsageService) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        usage: UsageService,
+        recovery: RunRecoveryService | None = None,
+    ) -> None:
         self._session = session
         self._usage = usage
+        self._recovery = recovery
 
     async def send_message(
         self,
@@ -119,9 +126,18 @@ class ConversationService:
 
         Иначе два хода будут одновременно писать в один диалог, и история
         станет некорректной для обоих.
+
+        Прежде чем отказать, проверяем, жив ли найденный ход: потерянный ход
+        (умерший воркер, пропавшая задача очереди) иначе блокировал бы проект
+        навсегда — пользователь не мог бы ни продолжить, ни начать заново.
         """
-        if await self.find_active_run(project_id) is not None:
-            raise Conflict("Alex уже работает над предыдущим сообщением в этом проекте")
+        run = await self.find_active_run(project_id)
+        if run is None:
+            return
+        if self._recovery is not None and await self._recovery.recover_run(run):
+            log.info("stale_run_recovered_on_send", run_id=str(run.id))
+            return
+        raise Conflict("Alex уже работает над предыдущим сообщением в этом проекте")
 
     async def _resolve_attachments(
         self, project: Project, attachment_ids: list[UUID]

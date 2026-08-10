@@ -11,7 +11,7 @@ Linux · Docker Compose · PostgreSQL 16 + pgvector · Redis 7 · nginx
 | `postgres` | `pgvector/pgvector:pg16` | Данные и векторный индекс | 5432 (внутр.) |
 | `redis` | `redis:7-alpine` | Очередь, pub/sub для SSE, лимиты | 6379 (внутр.) |
 | `api` | `./backend` | FastAPI | 8000 |
-| `worker` | `./backend` | arq: ходы Alex, индексация документов | — |
+| `worker` | `./backend` | arq: ходы Alex, индексация документов, уборка потерянных ходов | — |
 | `frontend` | `./frontend` | Next.js | 3000 |
 | `minio` | `minio/minio` | Локальное S3 (**только разработка**) | 9000 / 9001 |
 | `nginx` | `nginx:1.27-alpine` | TLS, маршрутизация, SSE (только prod) | 80/443 |
@@ -399,9 +399,13 @@ gunzip -c backups/raccel-20260808-120000.sql.gz | \
 | `circuit_breaker_opened` | Провайдер недоступен, вызовы отклоняются |
 | `rate_limit_unavailable` | Redis недоступен, лимиты временно не применяются |
 | `agent_output_leak_blocked` | Сработала защита от утечки в ответе агента |
+| `turn_hard_cancelled` | Ход не остановился сам и был снят принудительно |
+| `run_recovered` / `lost_runs_recovered` | Закрыт ход, оставшийся без исполнителя |
 
 На что настроить оповещения: доля `turn_failed` за час, открытие circuit
-breaker, приближение месячных расходов к бюджету, `503` на `/health/ready`.
+breaker, приближение месячных расходов к бюджету, `503` на `/health/ready`,
+любое появление `lost_runs_recovered` (это всегда потерянная работа
+пользователя).
 
 ---
 
@@ -429,7 +433,8 @@ docker compose exec api alembic downgrade -1
 
 | Симптом | Причина | Решение |
 |---|---|---|
-| Ход висит в `queued` | Воркер не запущен | `docker compose ps worker`, `logs worker` |
+| Ход висит в `queued` | Воркер не запущен | `docker compose ps worker`, `logs worker`. Ход закроется сам: уборка потерянных ходов идёт раз в минуту (`lost_runs_recovered` в логах воркера) |
+| В чате вечно «Alex думает» | Воркер умер посреди хода | Ход закрывается уборкой не позже трёх минут; кнопка «Остановить» закрывает его сразу. В логах — `run_recovered` |
 | Нет событий в чате | Буферизация SSE на прокси | Проверить `proxy_buffering off` |
 | Этапы работы Alex видны не всегда, ответ появляется после перезагрузки | В потоке нет `run_started` и `message_started` (поток начинается с `seq 3`): события уходили в Redis до коммита | Обновиться; проверить по `sse_stream_closed` в логах api — `events_sent` и `reason` |
 | `502` на запросах к модели | Нет `ROUTERAI_API_KEY` или открыт circuit breaker | Проверить ключ и логи `circuit_breaker_opened` |
