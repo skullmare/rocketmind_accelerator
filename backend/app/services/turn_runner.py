@@ -27,7 +27,7 @@ from typing import Any
 from uuid import UUID
 
 from redis.asyncio import Redis
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.agents.alex import generate_conversation_title
@@ -71,7 +71,7 @@ from app.db.models import (
     User,
 )
 from app.db.models.enums import TERMINAL_RUN_STATUSES
-from app.db.session import SessionGuard, session_scope
+from app.db.session import SessionGuard, execute_update, session_scope
 from app.knowledge.vector_store import VectorStore
 from app.services.conversation_service import ConversationService
 from app.services.document_service import DocumentService
@@ -154,14 +154,26 @@ class TurnRunner:
 
     async def execute(self, run_id: UUID) -> None:
         """Выполняет ход. Все ошибки переводятся в понятный пользователю статус."""
+        # Признак жизни ставится первым же действием, до любых обращений к БД.
+        # С этого мгновения ход перестаёт выглядеть брошенным: уборка потерянных
+        # ходов и кнопка «Остановить» смотрят именно на эту отметку, а до неё у
+        # хода, только что взятого из очереди, не было ни одного доказательства,
+        # что им кто-то занимается.
+        heartbeat = RunHeartbeat(self._redis, run_id)
+        await heartbeat.touch()
+
         entities = await self._load_entities(run_id)
         if entities is None:
             log.warning("turn_run_missing", run_id=str(run_id))
+            await heartbeat.clear()
             return
 
         run = entities.run
         if run.status != RunStatus.queued:
+            # За работу не берёмся — и отметку за собой убираем, иначе ход
+            # ещё полторы минуты выглядел бы занятым.
             log.info("turn_already_processed", run_id=str(run_id), status=run.status)
+            await heartbeat.clear()
             return
 
         bind_log_context(
@@ -181,20 +193,16 @@ class TurnRunner:
         )
         control = TurnControl(
             signal=CancellationSignal(self._redis, run.id),
-            heartbeat=RunHeartbeat(self._redis, run.id),
+            heartbeat=heartbeat,
             timeout_seconds=budget.timeout_seconds,
         )
 
-        # Наблюдатель включается до перевода хода в «выполняется»: признак жизни
-        # должен появиться раньше статуса. Иначе в промежутке между ними ход
-        # выглядел бы брошенным, и одновременное нажатие «Остановить» закрыло бы
-        # работу, которая на самом деле только началась.
         async with control:
-            assistant_message = await conversation.create_assistant_placeholder(run)
+            if not await self._start_run(run, budget):
+                log.info("turn_claimed_elsewhere", run_id=str(run_id))
+                return
 
-            run.status = RunStatus.running
-            run.started_at = datetime.now(UTC)
-            run.budget = budget.snapshot()
+            assistant_message = await conversation.create_assistant_placeholder(run)
             await self._session.commit()
 
             await publisher.emit(
@@ -267,6 +275,30 @@ class TurnRunner:
                 self._store_run_usage(run, gateway)
                 await provider.aclose()
                 await self._commit_quietly()
+
+    async def _start_run(self, run: Run, budget: RunBudget) -> bool:
+        """Забирает ход в работу, если он всё ещё ждёт исполнителя.
+
+        Условие на статус в самой записи разводит воркер и уборку потерянных
+        ходов: они решают об одном и том же ходе противоположное, и выиграть
+        должен ровно один. Проигравший воркер просто не берётся за работу,
+        вместо того чтобы делать её для хода, уже закрытого в интерфейсе.
+        """
+        started_at = datetime.now(UTC)
+        changed = await execute_update(
+            self._session,
+            update(Run)
+            .where(Run.id == run.id, Run.status == RunStatus.queued)
+            .values(status=RunStatus.running, started_at=started_at, budget=budget.snapshot()),
+        )
+        if changed != 1:
+            await self._session.rollback()
+            return False
+
+        run.status = RunStatus.running
+        run.started_at = started_at
+        run.budget = budget.snapshot()
+        return True
 
     async def _finalize_safely(
         self,

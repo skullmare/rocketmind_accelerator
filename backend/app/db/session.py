@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import TypeVar
+from typing import Any, TypeVar, cast
 
+from sqlalchemy import CursorResult, Update
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -26,6 +27,13 @@ T = TypeVar("T")
 DRAIN_TIMEOUT_SECONDS = 10.0
 #: Сколько ждём, пока снятая операция свернётся.
 CANCEL_TIMEOUT_SECONDS = 2.0
+#: Сколько ждём своей очереди к сессии. Заведомо больше суммы выше: дождаться
+#: чужого дренажа — нормально, ждать дольше — значит, сессия уже потеряна.
+ACQUIRE_TIMEOUT_SECONDS = 20.0
+
+
+class SessionBusy(RuntimeError):
+    """Сессия занята дольше разумного: работать с ней уже нельзя."""
 
 
 def init_engine(settings: Settings) -> AsyncEngine:
@@ -63,6 +71,19 @@ async def session_scope() -> AsyncIterator[AsyncSession]:
             raise
 
 
+async def execute_update(session: AsyncSession, statement: Update) -> int:
+    """Выполняет UPDATE и возвращает число изменённых строк.
+
+    Нужна там, где UPDATE условный: «переведи в новый статус, только если он
+    всё ещё старый». Ноль изменённых строк означает, что запись перехватил
+    кто-то другой, и это ответ, а не ошибка. Типы SQLAlchemy обещают общий
+    `Result`, у которого `rowcount` не объявлен, — приведение спрятано здесь,
+    чтобы не расползаться по вызывающему коду.
+    """
+    result = await session.execute(statement)
+    return int(cast("CursorResult[Any]", result).rowcount)
+
+
 class SessionGuard:
     """Единственная точка доступа к сессии хода из параллельных задач.
 
@@ -77,7 +98,16 @@ class SessionGuard:
 
       * блокировка сериализует операции — гонки становятся невозможны;
       * `shield` не даёт отмене хода оборвать запись на полпути и оставить
-        сессию в состоянии, из которого её уже не восстановить.
+        сессию в состоянии, из которого её уже не восстановить;
+      * ожидание блокировки ограничено: сессия, занятая дольше разумного,
+        считается потерянной, и вызывающий получает ошибку, а не зависает.
+
+    Последнее принципиально. Guard нужен ходу, который обязан закончиться, и
+    неограниченное ожидание превратило бы защиту от гонки в новый способ
+    зависнуть: финал хода ждал бы освобождения сессии, которую держит
+    операция, застрявшая на том же оборванном соединении. Ошибка вместо
+    ожидания даёт вызывающему шанс отступить — `TurnRunner` в этом случае
+    дописывает финал через отдельную сессию.
 
     Операции здесь короткие (`flush`, `commit`, точечный `select`), поэтому
     сериализация не становится узким местом: время хода определяют вызовы
@@ -101,13 +131,25 @@ class SessionGuard:
         бы блокировку, а сама операция продолжила бы работать в сессии — ровно
         та гонка, ради предотвращения которой guard и существует.
         """
-        async with self._lock:
+        await self._acquire()
+        try:
             task = asyncio.ensure_future(operation(self._session))
             try:
                 return await asyncio.shield(task)
             except asyncio.CancelledError:
                 await self._drain(task)
                 raise
+        finally:
+            self._lock.release()
+
+    async def _acquire(self) -> None:
+        """Берёт блокировку, но не ждёт её вечно."""
+        try:
+            await asyncio.wait_for(self._lock.acquire(), timeout=ACQUIRE_TIMEOUT_SECONDS)
+        except TimeoutError as exc:
+            raise SessionBusy(
+                f"Сессия занята дольше {ACQUIRE_TIMEOUT_SECONDS:.0f} с и считается потерянной"
+            ) from exc
 
     @staticmethod
     async def _drain(task: asyncio.Task[T]) -> None:

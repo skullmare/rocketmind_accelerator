@@ -11,7 +11,7 @@ from uuid import UUID
 
 from arq import create_pool
 from arq.connections import ArqRedis, RedisSettings
-from arq.constants import default_queue_name
+from arq.constants import default_queue_name, in_progress_key_prefix
 from redis.asyncio import Redis
 
 from app.core.config import Settings
@@ -72,20 +72,30 @@ async def turn_is_waiting_for_worker(redis: Redis, run_id: UUID) -> bool:
     нагрузкой ожидание легко превышает отсрочку уборки, и без этой проверки
     сообщения пользователей закрывались бы, так и не начав выполняться.
 
-    Признак — запись задачи в очереди. Она держится, пока задача не выполнена,
-    и переживает смерть воркера: невыполненную задачу подхватит следующий,
-    поэтому ход, за которым стоит такая запись, рано или поздно отработает.
+    Ожидание — это запись в очереди без замка «выполняется»:
+
+    * **запись в очереди** держится, пока задача не выполнена, и переживает
+      перезапуск воркера: ход, за которым она стоит, дождётся исполнителя;
+    * **замок «выполняется»** ставит воркер, забирая задачу. Он означает, что
+      задача уже не ждёт. Замок ставится один раз, с запасом по времени и без
+      продления, поэтому доказательством жизни он не является: у взятого в
+      работу хода за жизнь отвечает `RunHeartbeat`, а он появляется в те же
+      миллисекунды. Замок на ходе, который спустя минуты всё ещё «в очереди»,
+      говорит об обратном — воркер умер, забрав задачу с собой, и повторно её
+      уже не выполнят (`max_tries = 1`).
 
     Спрашивать об этом имеет смысл только про ход, который ещё не начинался.
     У начатого запись в очереди тоже есть — и там она означала бы «жив» ещё
-    часами после смерти исполнителя, поэтому за начатый ход отвечает
-    исключительно `RunHeartbeat`.
+    часами после смерти исполнителя.
 
     Недоступность Redis трактуется как «ждёт»: закрыть ход, который вот-вот
     начнёт выполняться, хуже, чем подождать следующей уборки.
     """
+    job_id = turn_job_id(run_id)
     try:
-        return await redis.zscore(default_queue_name, turn_job_id(run_id)) is not None
+        if await redis.exists(f"{in_progress_key_prefix}{job_id}"):
+            return False
+        return await redis.zscore(default_queue_name, job_id) is not None
     except Exception as exc:  # noqa: BLE001 - решение принимается в пользу хода
         log.warning("turn_job_lookup_failed", run_id=str(run_id), error=str(exc))
         return True

@@ -36,7 +36,7 @@ from app.core.config import get_settings
 from app.db.models import MessageStatus, RunStatus
 from app.db.session import SessionGuard
 from app.services.run_recovery import RunRecoveryService
-from app.workers.queue import turn_job_id
+from app.workers.queue import turn_is_waiting_for_worker, turn_job_id
 
 
 class _FakeRedis:
@@ -214,20 +214,28 @@ async def test_supervisor_kills_hung_turn() -> None:
 
 
 class _FakeResult:
-    def __init__(self, items: list[Any]) -> None:
+    def __init__(self, items: list[Any], rowcount: int = 1) -> None:
         self._items = items
+        self.rowcount = rowcount
 
     def scalars(self) -> Any:
         return self._items
 
 
 class _RecoverySession:
-    def __init__(self, messages: list[Any]) -> None:
+    """Сессия-заглушка: отдаёт сообщения и делает вид, что UPDATE прошёл.
+
+    `rowcount` настраивается: им проверяется поведение уборки, проигравшей
+    гонку воркеру.
+    """
+
+    def __init__(self, messages: list[Any], *, claimed: bool = True) -> None:
         self._messages = messages
+        self._rowcount = 1 if claimed else 0
         self.flushes = 0
 
     async def execute(self, _statement: Any) -> _FakeResult:
-        return _FakeResult(self._messages)
+        return _FakeResult(self._messages, rowcount=self._rowcount)
 
     async def flush(self) -> None:
         self.flushes += 1
@@ -290,6 +298,21 @@ async def test_young_run_is_not_recovered() -> None:
     assert run.status == RunStatus.queued
 
 
+async def test_claimed_queued_run_is_not_considered_waiting() -> None:
+    """Замок «выполняется» на ходе, который всё ещё в очереди, — плохой знак.
+
+    Воркер, забравший задачу, ставит отметку жизни в те же миллисекунды.
+    Если её нет, а замок есть, значит исполнитель умер, забрав задачу с собой:
+    повторно её уже не выполнят, и ждать нечего.
+    """
+    redis = _FakeRedis()
+    run = _FakeRun(status=RunStatus.queued, age_seconds=600)
+    redis.queue[default_queue_name] = {turn_job_id(run.id): 1.0}
+    redis.values[f"arq:in-progress:{turn_job_id(run.id)}"] = "1"
+
+    assert await turn_is_waiting_for_worker(redis, run.id) is False  # type: ignore[arg-type]
+
+
 async def test_queued_run_waiting_for_worker_is_not_recovered() -> None:
     """Ход, ждущий свободного воркера, закрывать нельзя.
 
@@ -316,6 +339,22 @@ async def test_queued_run_without_job_is_recovered() -> None:
     assert await make_recovery(redis, session, bus).recover_run(run) is True  # type: ignore[arg-type]
     assert run.status == RunStatus.timed_out
     assert bus.events == ["run_failed"]
+
+
+async def test_recovery_yields_to_worker_that_took_the_run() -> None:
+    """Уборка не закрывает ход, который воркер перехватил у неё под руками.
+
+    Статус проверяется в самой записи: если строка уже изменилась, закрывать
+    нечего — иначе пользователь увидел бы «прервано» у работающей задачи, за
+    которую продолжает списываться бюджет.
+    """
+    redis = _FakeRedis()
+    run = _FakeRun(status=RunStatus.queued, age_seconds=600)
+
+    session, bus = _RecoverySession([], claimed=False), _RecordingBus()
+    assert await make_recovery(redis, session, bus).recover_run(run) is False  # type: ignore[arg-type]
+    assert run.status == RunStatus.queued
+    assert bus.events == []
 
 
 async def test_started_run_is_recovered_despite_queue_record() -> None:
