@@ -15,6 +15,9 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.core.config import Settings
+from app.core.logging import get_logger
+
+log = get_logger(__name__)
 
 _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
@@ -23,6 +26,8 @@ T = TypeVar("T")
 
 #: Сколько ждём завершения уже начатой операции при отмене хода.
 DRAIN_TIMEOUT_SECONDS = 10.0
+#: Сколько ждём, пока снятая операция свернётся.
+CANCEL_TIMEOUT_SECONDS = 2.0
 
 
 def init_engine(settings: Settings) -> AsyncEngine:
@@ -103,8 +108,27 @@ class SessionGuard:
             try:
                 return await asyncio.shield(task)
             except asyncio.CancelledError:
-                await asyncio.wait({task}, timeout=DRAIN_TIMEOUT_SECONDS)
+                await self._drain(task)
                 raise
+
+    @staticmethod
+    async def _drain(task: asyncio.Task[T]) -> None:
+        """Доводит начатую операцию до конца, прежде чем отпустить блокировку.
+
+        Если она не заканчивается за отведённое время, её снимают: сессия
+        после этого непригодна, но освобождённая блокировка хотя бы не
+        пустит в неё следующего писателя (финал хода в таком случае пишется
+        через отдельную сессию — см. `TurnRunner`).
+        """
+        _, pending = await asyncio.wait({task}, timeout=DRAIN_TIMEOUT_SECONDS)
+        if pending:
+            task.cancel()
+            await asyncio.wait({task}, timeout=CANCEL_TIMEOUT_SECONDS)
+            return
+        # Исключение прерванной операции забираем, чтобы оно не всплыло
+        # предупреждением «exception was never retrieved».
+        if not task.cancelled() and (error := task.exception()) is not None:
+            log.warning("guarded_operation_failed", error=str(error))
 
     async def flush(self) -> None:
         await self.run(lambda session: session.flush())

@@ -23,7 +23,6 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Coroutine
-from contextlib import suppress
 from typing import Any, TypeVar
 from uuid import UUID
 
@@ -38,6 +37,8 @@ POLL_INTERVAL_SECONDS = 2.0
 CANCEL_TTL_SECONDS = 3600
 #: Сколько ждём, пока ход остановится сам, прежде чем снять задачу принудительно.
 GRACE_SECONDS = 8.0
+#: Сколько после этого даём ему на сворачивание (закрыть шаги, отдать события).
+CLEANUP_SECONDS = 5.0
 
 T = TypeVar("T")
 
@@ -193,8 +194,12 @@ async def supervise(coroutine: Coroutine[Any, Any, T], control: TurnControl) -> 
         except TimeoutError:
             log.warning("turn_hard_cancelled", kind=reason.kind)
             task.cancel()
-            with suppress(asyncio.CancelledError, Exception):
-                await task
+            # Сворачивание тоже ограничено по времени: ход мог зависнуть на
+            # том же, на чём зависла его работа, и ждать его вечно означало бы
+            # снова не остановиться.
+            _, pending = await asyncio.wait({task}, timeout=CLEANUP_SECONDS)
+            if pending:
+                log.warning("turn_cleanup_timed_out")
             raise reason from None
     finally:
         stop.cancel()

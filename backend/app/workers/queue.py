@@ -11,7 +11,7 @@ from uuid import UUID
 
 from arq import create_pool
 from arq.connections import ArqRedis, RedisSettings
-from arq.constants import in_progress_key_prefix, job_key_prefix
+from arq.constants import default_queue_name, in_progress_key_prefix
 from redis.asyncio import Redis
 
 from app.core.config import Settings
@@ -64,24 +64,32 @@ async def enqueue_turn(run_id: UUID) -> None:
     log.info("turn_enqueued", run_id=str(run_id))
 
 
-async def turn_job_is_known(redis: Redis, run_id: UUID) -> bool:
-    """Помнит ли очередь задачу этого хода.
+async def turn_is_waiting_for_worker(redis: Redis, run_id: UUID) -> bool:
+    """Стоит ли ход в очереди, не взятый пока ни одним воркером.
 
-    Нужно тому, кто решает, не потерян ли ход: пока задача ждёт свободного
-    воркера, признака жизни у неё ещё нет, но ход совершенно точно жив. Без
-    этой проверки очередь под нагрузкой выглядела бы кладбищем — сообщения
-    пользователей закрывались бы как потерянные, так и не начав выполняться.
+    Нужно тому, кто решает, не потерян ли ход. Пока задача ждёт свободного
+    воркера, признака жизни у неё ещё нет, но ход совершенно точно жив: под
+    нагрузкой ожидание легко превышает отсрочку уборки, и без этой проверки
+    сообщения пользователей закрывались бы, так и не начав выполняться.
 
-    arq держит описание задачи, пока она стоит в очереди и пока выполняется,
-    и удаляет его по завершении. Недоступность Redis трактуется как «жив»:
-    закрыть ждущий своей очереди ход хуже, чем подождать следующей уборки.
+    Ровно две проверки, и обе обязательны:
+
+    * **замок «выполняется»** ставит воркер, забирая задачу. Если он есть,
+      задача уже не ждёт — жив ли исполнитель, отвечает `RunHeartbeat`. Замок
+      ставится один раз, с запасом по времени, и не продлевается, поэтому сам
+      по себе он ничего не доказывает;
+    * **запись в очереди** держится, пока задача не выполнена. Её наличие без
+      замка означает именно ожидание: смерть воркера очередь не теряет, задачу
+      подхватит следующий.
+
+    Недоступность Redis трактуется как «ждёт»: закрыть ход, который вот-вот
+    начнёт выполняться, хуже, чем подождать следующей уборки.
     """
+    job_id = turn_job_id(run_id)
     try:
-        keys = [
-            f"{job_key_prefix}{turn_job_id(run_id)}",
-            f"{in_progress_key_prefix}{turn_job_id(run_id)}",
-        ]
-        return bool(await redis.exists(*keys))
+        if await redis.exists(f"{in_progress_key_prefix}{job_id}"):
+            return False
+        return await redis.zscore(default_queue_name, job_id) is not None
     except Exception as exc:  # noqa: BLE001 - решение принимается в пользу хода
         log.warning("turn_job_lookup_failed", run_id=str(run_id), error=str(exc))
         return True

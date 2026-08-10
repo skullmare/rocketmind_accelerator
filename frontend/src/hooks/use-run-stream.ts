@@ -135,7 +135,9 @@ function settle(state: InternalState, status: RunStatus): InternalState {
 
 /** Кадр, после которого поток закончится: продолжения не будет. */
 function isFinalFrame(event: RunEvent): boolean {
-  if (event.type === "stream_closed") return true;
+  // Сервер закрывает поток и по достижении предельной длительности соединения
+  // — там работа продолжается, и переподключиться обязательно нужно.
+  if (event.type === "stream_closed") return event.payload.reason === "run_finished";
   if (event.type === "connected") {
     const status = event.payload.status;
     return typeof status === "string" && TERMINAL_STATUSES.includes(status);

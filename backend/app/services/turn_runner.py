@@ -109,6 +109,11 @@ class _Fallback:
     def event(self) -> EventType:
         return EventType.run_cancelled if self.cancelled else EventType.run_failed
 
+    @property
+    def error_message(self) -> str | None:
+        """Остановка по кнопке — не ошибка, и в карточке хода её быть не должно."""
+        return None if self.cancelled else self.reason
+
     @classmethod
     def of(cls, stop: TurnCancelled) -> _Fallback:
         if stop.kind == "timeout":
@@ -300,7 +305,7 @@ class TurnRunner:
                 run = await session.get(Run, run_id)
                 if run is not None and run.status not in TERMINAL_RUN_STATUSES:
                     run.status = fallback.status
-                    run.error_message = fallback.reason
+                    run.error_message = fallback.error_message
                     run.finished_at = datetime.now(UTC)
                 message = await session.get(Message, message_id)
                 if message is not None and message.status == MessageStatus.streaming:

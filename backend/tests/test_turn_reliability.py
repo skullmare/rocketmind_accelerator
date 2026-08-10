@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from arq.constants import default_queue_name
 
 from app.ai.agents.conversation_memory import recent_messages_query
 from app.ai.orchestration.budget import RunBudget
@@ -43,6 +44,8 @@ class _FakeRedis:
 
     def __init__(self) -> None:
         self.values: dict[str, str] = {}
+        #: Отсортированные множества — из них состоит очередь arq.
+        self.queue: dict[str, dict[str, float]] = {}
 
     async def setex(self, key: str, _ttl: int, value: str) -> None:
         self.values[key] = value
@@ -55,6 +58,9 @@ class _FakeRedis:
 
     async def exists(self, *keys: str) -> int:
         return sum(1 for key in keys if key in self.values)
+
+    async def zscore(self, key: str, member: str) -> float | None:
+        return self.queue.get(key, {}).get(member)
 
 
 # --- Сессия под параллельной нагрузкой --------------------------------------
@@ -293,12 +299,28 @@ async def test_queued_run_waiting_for_worker_is_not_recovered() -> None:
     """
     redis = _FakeRedis()
     run = _FakeRun(status=RunStatus.queued, age_seconds=600)
-    redis.values[f"arq:job:{turn_job_id(run.id)}"] = "поставлен в очередь"
+    redis.queue[default_queue_name] = {turn_job_id(run.id): 1.0}
 
     session, bus = _RecoverySession([]), _RecordingBus()
     assert await make_recovery(redis, session, bus).recover_run(run) is False  # type: ignore[arg-type]
     assert run.status == RunStatus.queued
     assert bus.events == []
+
+
+async def test_started_run_is_recovered_despite_queue_record() -> None:
+    """Запись в очереди переживает смерть воркера — она не признак жизни.
+
+    arq удаляет задачу из очереди только по завершении, поэтому для уже
+    начатого хода вопрос решает только отметка воркера. Иначе ход, за который
+    никто не отвечает, считался бы живым часами.
+    """
+    redis = _FakeRedis()
+    run = _FakeRun(status=RunStatus.running, age_seconds=600)
+    redis.queue[default_queue_name] = {turn_job_id(run.id): 1.0}
+
+    session, bus = _RecoverySession([]), _RecordingBus()
+    assert await make_recovery(redis, session, bus).recover_run(run) is True  # type: ignore[arg-type]
+    assert run.status == RunStatus.timed_out
 
 
 async def test_lost_run_is_closed_with_event() -> None:
