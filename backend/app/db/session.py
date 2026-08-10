@@ -15,9 +15,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.core.config import Settings
-from app.core.logging import get_logger
-
-log = get_logger(__name__)
+from app.core.tasks import report_task_failure
 
 _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
@@ -124,11 +122,7 @@ class SessionGuard:
         if pending:
             task.cancel()
             await asyncio.wait({task}, timeout=CANCEL_TIMEOUT_SECONDS)
-            return
-        # Исключение прерванной операции забираем, чтобы оно не всплыло
-        # предупреждением «exception was never retrieved».
-        if not task.cancelled() and (error := task.exception()) is not None:
-            log.warning("guarded_operation_failed", error=str(error))
+        report_task_failure(task, "guarded_operation_failed")
 
     async def flush(self) -> None:
         await self.run(lambda session: session.flush())

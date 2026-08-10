@@ -337,10 +337,15 @@ class TurnRunner:
         открытии чата: события одного хода — это сотни строк, и разворачивать
         их на каждый показ истории было бы расточительно.
         """
-        try:
-            events = await bus.replay(self._session, run.id, limit=MAX_TIMELINE_EVENTS)
+
+        async def persist(session: AsyncSession) -> None:
+            events = await bus.replay(session, run.id, limit=MAX_TIMELINE_EVENTS)
             message.timeline = build_timeline(events)
-            await self._session.flush()
+            await session.flush()
+
+        try:
+            # Через guard: прерванная операция могла ещё не отпустить сессию.
+            await self._guard.run(persist)
         except Exception as exc:  # noqa: BLE001 - без пайплайна ход всё равно завершён
             log.warning("timeline_persist_failed", run_id=str(run.id), error=str(exc))
 
@@ -509,7 +514,7 @@ class TurnRunner:
         run.input_tokens = gateway.usage.input_tokens
         run.output_tokens = gateway.usage.output_tokens
         run.result = {"content": result.content, "artifacts": result.artifacts}
-        await self._session.flush()
+        await self._guard.flush()
 
         duration = round(time.monotonic() - started, 2)
         await publisher.emit(
@@ -552,7 +557,7 @@ class TurnRunner:
         run.status = RunStatus.timed_out if timed_out else RunStatus.cancelled
         run.error_message = stop.reason[:1000] if timed_out else None
         run.finished_at = datetime.now(UTC)
-        await self._session.flush()
+        await self._guard.flush()
 
         # Оба исхода — терминальные события: интерфейс гасит плашку работы
         # именно по ним, поэтому событие обязано уйти в любом случае.
@@ -582,7 +587,7 @@ class TurnRunner:
         run.status = RunStatus.failed
         run.error_message = message[:1000]
         run.finished_at = datetime.now(UTC)
-        await self._session.flush()
+        await self._guard.flush()
 
         await publisher.error(message, code=f"turn_{stage}")
         await publisher.emit(

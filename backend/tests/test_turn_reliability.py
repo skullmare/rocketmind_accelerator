@@ -307,6 +307,17 @@ async def test_queued_run_waiting_for_worker_is_not_recovered() -> None:
     assert bus.events == []
 
 
+async def test_queued_run_without_job_is_recovered() -> None:
+    """Задача пропала из очереди — ход не выполнит уже никто."""
+    redis = _FakeRedis()
+    run = _FakeRun(status=RunStatus.queued, age_seconds=600)
+
+    session, bus = _RecoverySession([]), _RecordingBus()
+    assert await make_recovery(redis, session, bus).recover_run(run) is True  # type: ignore[arg-type]
+    assert run.status == RunStatus.timed_out
+    assert bus.events == ["run_failed"]
+
+
 async def test_started_run_is_recovered_despite_queue_record() -> None:
     """Запись в очереди переживает смерть воркера — она не признак жизни.
 

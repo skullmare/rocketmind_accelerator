@@ -11,7 +11,7 @@ from uuid import UUID
 
 from arq import create_pool
 from arq.connections import ArqRedis, RedisSettings
-from arq.constants import default_queue_name, in_progress_key_prefix
+from arq.constants import default_queue_name
 from redis.asyncio import Redis
 
 from app.core.config import Settings
@@ -72,24 +72,20 @@ async def turn_is_waiting_for_worker(redis: Redis, run_id: UUID) -> bool:
     нагрузкой ожидание легко превышает отсрочку уборки, и без этой проверки
     сообщения пользователей закрывались бы, так и не начав выполняться.
 
-    Ровно две проверки, и обе обязательны:
+    Признак — запись задачи в очереди. Она держится, пока задача не выполнена,
+    и переживает смерть воркера: невыполненную задачу подхватит следующий,
+    поэтому ход, за которым стоит такая запись, рано или поздно отработает.
 
-    * **замок «выполняется»** ставит воркер, забирая задачу. Если он есть,
-      задача уже не ждёт — жив ли исполнитель, отвечает `RunHeartbeat`. Замок
-      ставится один раз, с запасом по времени, и не продлевается, поэтому сам
-      по себе он ничего не доказывает;
-    * **запись в очереди** держится, пока задача не выполнена. Её наличие без
-      замка означает именно ожидание: смерть воркера очередь не теряет, задачу
-      подхватит следующий.
+    Спрашивать об этом имеет смысл только про ход, который ещё не начинался.
+    У начатого запись в очереди тоже есть — и там она означала бы «жив» ещё
+    часами после смерти исполнителя, поэтому за начатый ход отвечает
+    исключительно `RunHeartbeat`.
 
     Недоступность Redis трактуется как «ждёт»: закрыть ход, который вот-вот
     начнёт выполняться, хуже, чем подождать следующей уборки.
     """
-    job_id = turn_job_id(run_id)
     try:
-        if await redis.exists(f"{in_progress_key_prefix}{job_id}"):
-            return False
-        return await redis.zscore(default_queue_name, job_id) is not None
+        return await redis.zscore(default_queue_name, turn_job_id(run_id)) is not None
     except Exception as exc:  # noqa: BLE001 - решение принимается в пользу хода
         log.warning("turn_job_lookup_failed", run_id=str(run_id), error=str(exc))
         return True

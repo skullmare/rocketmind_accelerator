@@ -28,6 +28,8 @@ from uuid import UUID
 
 from app.ai.orchestration.liveness import RunHeartbeat
 from app.core.logging import get_logger
+from app.core.tasks import report_task_failure
+from app.db.session import CANCEL_TIMEOUT_SECONDS, DRAIN_TIMEOUT_SECONDS
 
 log = get_logger(__name__)
 
@@ -38,7 +40,9 @@ CANCEL_TTL_SECONDS = 3600
 #: Сколько ждём, пока ход остановится сам, прежде чем снять задачу принудительно.
 GRACE_SECONDS = 8.0
 #: Сколько после этого даём ему на сворачивание (закрыть шаги, отдать события).
-CLEANUP_SECONDS = 5.0
+#: Не меньше, чем `SessionGuard` тратит на завершение начатой записи: иначе
+#: финал хода писался бы в сессию, из которой снятая задача ещё не вышла.
+CLEANUP_SECONDS = DRAIN_TIMEOUT_SECONDS + CANCEL_TIMEOUT_SECONDS + 3.0
 
 T = TypeVar("T")
 
@@ -196,10 +200,13 @@ async def supervise(coroutine: Coroutine[Any, Any, T], control: TurnControl) -> 
             task.cancel()
             # Сворачивание тоже ограничено по времени: ход мог зависнуть на
             # том же, на чём зависла его работа, и ждать его вечно означало бы
-            # снова не остановиться.
+            # снова не остановиться. Отсрочки хватает, чтобы успела закрыться
+            # начатая запись в БД (см. `SessionGuard`) — иначе финал хода
+            # писался бы в сессию, которая ещё занята.
             _, pending = await asyncio.wait({task}, timeout=CLEANUP_SECONDS)
             if pending:
                 log.warning("turn_cleanup_timed_out")
+            report_task_failure(task, "turn_cleanup_failed")
             raise reason from None
     finally:
         stop.cancel()
