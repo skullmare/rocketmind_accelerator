@@ -134,45 +134,49 @@ class TurnRunner:
         conversation = ConversationService(
             self._session, UsageService(self._session, self._settings)
         )
-        assistant_message = await conversation.create_assistant_placeholder(run)
 
-        run.status = RunStatus.running
-        run.started_at = datetime.now(UTC)
-        await self._session.commit()
-
-        await publisher.emit(
-            EventType.run_started,
-            {"run_id": str(run.id), "title": run.title, "project_id": str(run.project_id)},
-        )
-
-        provider = create_llm_provider(self._settings)
-        started = time.monotonic()
         budget = RunBudget.from_settings(
             self._settings, max_cost_rub=float(run.budget.get("max_cost_rub") or 0) or None
         )
-        run.budget = budget.snapshot()
-
-        gateway = LLMGateway(
-            provider,
-            breaker=CircuitBreaker(self._redis, "routerai"),
-            max_cost_rub=budget.max_cost_rub,
-            # Каждый вызов модели списывается с баланса компании сразу —
-            # см. `BillingUsageRecorder`.
-            usage_sink=BillingUsageRecorder(
-                self._settings,
-                company_id=run.company_id,
-                run_id=run.id,
-                project_id=run.project_id,
-            ),
-        )
-
         control = TurnControl(
             signal=CancellationSignal(self._redis, run.id),
             heartbeat=RunHeartbeat(self._redis, run.id),
             timeout_seconds=budget.timeout_seconds,
         )
 
+        # Наблюдатель включается до перевода хода в «выполняется»: признак жизни
+        # должен появиться раньше статуса. Иначе в промежутке между ними ход
+        # выглядел бы брошенным, и одновременное нажатие «Остановить» закрыло бы
+        # работу, которая на самом деле только началась.
         async with control:
+            assistant_message = await conversation.create_assistant_placeholder(run)
+
+            run.status = RunStatus.running
+            run.started_at = datetime.now(UTC)
+            run.budget = budget.snapshot()
+            await self._session.commit()
+
+            await publisher.emit(
+                EventType.run_started,
+                {"run_id": str(run.id), "title": run.title, "project_id": str(run.project_id)},
+            )
+
+            provider = create_llm_provider(self._settings)
+            started = time.monotonic()
+            gateway = LLMGateway(
+                provider,
+                breaker=CircuitBreaker(self._redis, "routerai"),
+                max_cost_rub=budget.max_cost_rub,
+                # Каждый вызов модели списывается с баланса компании сразу —
+                # см. `BillingUsageRecorder`.
+                usage_sink=BillingUsageRecorder(
+                    self._settings,
+                    company_id=run.company_id,
+                    run_id=run.id,
+                    project_id=run.project_id,
+                ),
+            )
+
             try:
                 try:
                     result = await supervise(
