@@ -84,6 +84,42 @@ MAX_ATTACHMENT_CHARS = 30_000
 MAX_TIMELINE_EVENTS = 20_000
 
 
+@dataclass(frozen=True, slots=True)
+class _Fallback:
+    """Чем закончить ход, если основная запись финала не удалась.
+
+    Аварийный путь обязан объяснить пользователю то же самое, что объяснил бы
+    обычный: остановленный ход остаётся остановленным, а не становится
+    «внутренней ошибкой».
+    """
+
+    status: str
+    reason: str
+    stage: str
+
+    @property
+    def cancelled(self) -> bool:
+        return self.status == RunStatus.cancelled
+
+    @property
+    def message_status(self) -> str:
+        return MessageStatus.cancelled if self.cancelled else MessageStatus.failed
+
+    @property
+    def event(self) -> EventType:
+        return EventType.run_cancelled if self.cancelled else EventType.run_failed
+
+    @classmethod
+    def of(cls, stop: TurnCancelled) -> _Fallback:
+        if stop.kind == "timeout":
+            return cls(RunStatus.timed_out, stop.reason, "timeout")
+        return cls(RunStatus.cancelled, stop.reason, "cancelled")
+
+    @classmethod
+    def internal(cls) -> _Fallback:
+        return cls(RunStatus.failed, "Ход прерван внутренней ошибкой", "internal")
+
+
 @dataclass(slots=True)
 class TurnEntities:
     """Сущности, участвующие в ходе."""
@@ -186,17 +222,21 @@ class TurnRunner:
                         control,
                     )
                 except TurnCancelled as stop:
+                    fallback = _Fallback.of(stop)
                     finalizer = self._finalize_cancelled(run, assistant_message, publisher, stop)
                 except (BudgetExceeded, BudgetExhausted) as exc:
+                    fallback = _Fallback(RunStatus.failed, str(exc), "budget")
                     finalizer = self._finalize_failure(
                         run, assistant_message, publisher, str(exc), stage="budget"
                     )
                 except ExternalServiceError as exc:
+                    fallback = _Fallback(RunStatus.failed, exc.message, "provider")
                     finalizer = self._finalize_failure(
                         run, assistant_message, publisher, exc.message, stage="provider"
                     )
                 except Exception as exc:  # ход не должен ронять воркер
                     log.exception("turn_failed", run_id=str(run.id), error=str(exc))
+                    fallback = _Fallback.internal()
                     finalizer = self._finalize_failure(
                         run,
                         assistant_message,
@@ -205,11 +245,15 @@ class TurnRunner:
                         stage="internal",
                     )
                 else:
+                    # Успешный ход тоже может не записаться: сессия могла
+                    # пострадать раньше. Тогда пользователь увидит хотя бы
+                    # честную ошибку, а не бесконечную работу.
+                    fallback = _Fallback.internal()
                     finalizer = self._finalize_success(
                         entities, assistant_message, result, gateway, publisher, started
                     )
 
-                await self._finalize_safely(run, assistant_message, finalizer)
+                await self._finalize_safely(run, assistant_message, finalizer, fallback)
             finally:
                 # Пайплайн сохраняется в любом исходе — в том числе после
                 # отмены и ошибки: пользователь должен видеть, до какого места
@@ -220,7 +264,11 @@ class TurnRunner:
                 await self._commit_quietly()
 
     async def _finalize_safely(
-        self, run: Run, message: Message, finalizer: Coroutine[Any, Any, None]
+        self,
+        run: Run,
+        message: Message,
+        finalizer: Coroutine[Any, Any, None],
+        fallback: _Fallback,
     ) -> None:
         """Записывает финал хода, чего бы это ни стоило.
 
@@ -236,32 +284,35 @@ class TurnRunner:
             log.warning("turn_finalize_failed", run_id=str(run.id), error=str(exc))
             await self._session.rollback()
 
-        await self._force_terminal_state(run.id, message.id)
+        await self._force_terminal_state(run.id, message.id, fallback)
 
-    async def _force_terminal_state(self, run_id: UUID, message_id: UUID) -> None:
-        """Аварийная запись терминального статуса через новую сессию."""
+    async def _force_terminal_state(
+        self, run_id: UUID, message_id: UUID, fallback: _Fallback
+    ) -> None:
+        """Аварийная запись терминального статуса через новую сессию.
+
+        Исход берётся тот же, что и на обычном пути: остановленный ход обязан
+        остаться остановленным, а не превратиться в «внутреннюю ошибку» —
+        пользователь нажал кнопку и должен увидеть результат своего действия.
+        """
         try:
             async with session_scope() as session:
                 run = await session.get(Run, run_id)
                 if run is not None and run.status not in TERMINAL_RUN_STATUSES:
-                    run.status = RunStatus.failed
-                    run.error_message = "Ход прерван внутренней ошибкой"
+                    run.status = fallback.status
+                    run.error_message = fallback.reason
                     run.finished_at = datetime.now(UTC)
                 message = await session.get(Message, message_id)
                 if message is not None and message.status == MessageStatus.streaming:
-                    message.status = MessageStatus.failed
+                    message.status = fallback.message_status
                     if not message.content:
-                        message.content = "Работа прервана внутренней ошибкой."
+                        message.content = fallback.reason
                 await session.flush()
 
                 guard = SessionGuard(session)
                 await RunEventPublisher(EventBus(self._redis), guard, run_id).emit(
-                    EventType.run_failed,
-                    {
-                        "run_id": str(run_id),
-                        "reason": "Ход прерван внутренней ошибкой",
-                        "stage": "internal",
-                    },
+                    fallback.event,
+                    {"run_id": str(run_id), "reason": fallback.reason, "stage": fallback.stage},
                 )
         except Exception as exc:  # noqa: BLE001 - дальше отвечает уборщик потерянных ходов
             log.error("turn_force_finalize_failed", run_id=str(run_id), error=str(exc))
@@ -302,11 +353,10 @@ class TurnRunner:
         """Готовит окружение и запускает диалоговый движок."""
         run = entities.run
         embeddings = create_embedding_provider(self._settings)
-        vector_store = VectorStore(self._session, embeddings)
+        vector_store = VectorStore(self._guard, embeddings)
         tool_factory = ToolFactory(self._settings, vector_store)
         repository = AgentRepository(self._session, self._settings, tool_factory)
         memory = ConversationMemory(self._session)
-        documents = DocumentService(self._session, self._storage, self._settings)
 
         engine = ConversationEngine(
             guard=self._guard,
@@ -316,7 +366,7 @@ class TurnRunner:
             memory=memory,
             budget=budget,
             control=control,
-            document_builder=self._make_document_builder(entities, documents),
+            document_builder=self._make_document_builder(entities),
         )
 
         trigger = await self._load_trigger_message(run)
@@ -334,20 +384,28 @@ class TurnRunner:
             await embeddings.aclose()
 
     def _make_document_builder(
-        self, entities: TurnEntities, documents: DocumentService
+        self, entities: TurnEntities
     ) -> Callable[..., Awaitable[dict[str, object]]]:
-        """Замыкание, которым движок создаёт документы."""
+        """Замыкание, которым движок создаёт документы.
+
+        Документ собирается в собственной сессии, а не в сессии хода. Причин
+        две: сборка идёт параллельно с работой агентов (одна сессия этого не
+        выдерживает), а сам документ — законченная единица работы, которая
+        должна сохраниться независимо от того, чем закончится ход.
+        """
 
         async def build(*, title: str, content: str, kind: str) -> dict[str, object]:
-            artifact, url = await documents.create(
-                company_id=entities.company.id,
-                project_id=entities.project.id,
-                run_id=entities.run.id,
-                title=title,
-                markdown=content,
-                kind=kind,
-            )
-            return artifact.to_event_payload(url)
+            async with session_scope() as session:
+                documents = DocumentService(session, self._storage, self._settings)
+                artifact, url = await documents.create(
+                    company_id=entities.company.id,
+                    project_id=entities.project.id,
+                    run_id=entities.run.id,
+                    title=title,
+                    markdown=content,
+                    kind=kind,
+                )
+                return artifact.to_event_payload(url)
 
         return build
 

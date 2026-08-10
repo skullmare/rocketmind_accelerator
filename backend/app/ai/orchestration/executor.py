@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -184,8 +185,11 @@ class PlanExecutor:
                     self._business,
                     self._memory,
                 )
-            except (BudgetExceeded, TurnCancelled):
-                await self._fail_step(record, "Работа остановлена")
+            except (BudgetExceeded, TurnCancelled, asyncio.CancelledError):
+                # Снятие задачи закрывает шаг так же, как остановка: запись,
+                # оставшаяся «выполняется», врёт и в пайплайне, и в аудите.
+                with suppress(Exception):
+                    await self._fail_step(record, "Работа остановлена")
                 raise
             except Exception as exc:  # падение шага изолируем, план продолжается
                 log.warning(

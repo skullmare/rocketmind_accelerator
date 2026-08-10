@@ -133,6 +133,20 @@ function settle(state: InternalState, status: RunStatus): InternalState {
   return { ...state, status, statusLine: "", connected: false };
 }
 
+/** Кадр, после которого поток закончится: продолжения не будет. */
+function isFinalFrame(event: RunEvent): boolean {
+  if (event.type === "stream_closed") return true;
+  if (event.type === "connected") {
+    const status = event.payload.status;
+    return typeof status === "string" && TERMINAL_STATUSES.includes(status);
+  }
+  return (
+    event.type === "run_finished" ||
+    event.type === "run_failed" ||
+    event.type === "run_cancelled"
+  );
+}
+
 export function useRunStream(runId: string | null) {
   const [state, setState] = useState<InternalState>(INITIAL_STATE);
   const [trackedRunId, setTrackedRunId] = useState<string | null>(runId);
@@ -142,6 +156,9 @@ export function useRunStream(runId: string | null) {
   // реальное значение ставится при подключении, а не во время рендера —
   // рендер обязан оставаться чистым.
   const lastEventAtRef = useRef(0);
+  // Поток закрылся штатно: ход завершён или сервер сказал `stream_closed`.
+  // Переподключаться в этом случае незачем — событий больше не будет.
+  const doneRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
 
   // Смена хода сбрасывает состояние прямо во время рендера — это
@@ -162,6 +179,7 @@ export function useRunStream(runId: string | null) {
     lastSeqRef.current = 0;
     attemptsRef.current = 0;
     lastEventAtRef.current = Date.now();
+    doneRef.current = false;
 
     let cancelled = false;
 
@@ -203,14 +221,15 @@ export function useRunStream(runId: string | null) {
           lastEventAtRef.current = Date.now();
           for (const event of events) {
             if (event.seq) lastSeqRef.current = Math.max(lastSeqRef.current, event.seq);
+            if (isFinalFrame(event)) doneRef.current = true;
           }
           // Кадры одного чтения применяются одним обновлением состояния:
           // при быстром потоке дельт это заметно снижает число перерисовок.
           setState((current) => events.reduce(reduce, current));
         }
-        // Сервер закрыл поток. Если ход при этом не выглядит завершённым,
-        // соединение восстанавливаем: закрытие могло быть обрывом прокси.
-        if (!cancelled) throw new Error("Поток закрыт сервером");
+        // Сервер закрыл поток. Штатное закрытие (ход завершён) — конец работы;
+        // всё остальное могло быть обрывом прокси, и его надо переподключить.
+        if (!cancelled && !doneRef.current) throw new Error("Поток закрыт сервером");
       } catch {
         if (cancelled || controller.signal.aborted) return;
 

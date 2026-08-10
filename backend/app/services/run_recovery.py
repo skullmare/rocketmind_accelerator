@@ -33,6 +33,7 @@ from app.ai.orchestration.liveness import RunHeartbeat
 from app.core.logging import get_logger
 from app.db.models import Message, MessageStatus, Run, RunStatus
 from app.db.models.enums import TERMINAL_RUN_STATUSES
+from app.workers.queue import turn_job_is_known
 
 log = get_logger(__name__)
 
@@ -95,14 +96,21 @@ class RunRecoveryService:
     async def recover_run(self, run: Run) -> bool:
         """Закрывает один ход, если он действительно потерян.
 
-        Возвращает True, если ход был закрыт. Живой ход не трогается: признак
-        жизни обновляется каждые пару секунд, пока воркер работает.
+        Возвращает True, если ход был закрыт. Признаков жизни у хода два, и
+        достаточно любого:
+
+        * `RunHeartbeat` — воркер работает над ходом прямо сейчас;
+        * задача в очереди — ход ждёт свободного воркера. Под нагрузкой это
+          ожидание легко превышает отсрочку, и без такой проверки уборка
+          закрывала бы сообщения, которые ещё даже не начинали выполняться.
         """
         if run.status in TERMINAL_RUN_STATUSES:
             return False
         if datetime.now(UTC) - self._started_or_created(run) < self._grace:
             return False
         if await RunHeartbeat(self._redis, run.id).is_alive():
+            return False
+        if await turn_job_is_known(self._redis, run.id):
             return False
 
         log.warning("run_recovered", run_id=str(run.id), status=run.status)

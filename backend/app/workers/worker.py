@@ -17,7 +17,7 @@ from app.ai.providers.factory import create_embedding_provider
 from app.core.config import get_settings
 from app.core.logging import clear_log_context, configure_logging, get_logger
 from app.core.redis import close_redis, init_redis
-from app.db.session import dispose_engine, init_engine, session_scope
+from app.db.session import SessionGuard, dispose_engine, init_engine, session_scope
 from app.knowledge.ingestion import DocumentIngestionPipeline
 from app.knowledge.vector_store import VectorStore
 from app.services.run_recovery import RunRecoveryService
@@ -46,7 +46,7 @@ async def ingest_document(ctx: dict[str, Any], document_id: str) -> None:
     try:
         async with session_scope() as session:
             pipeline = DocumentIngestionPipeline(
-                session, ctx["storage"], VectorStore(session, embeddings)
+                session, ctx["storage"], VectorStore(SessionGuard(session), embeddings)
             )
             await pipeline.ingest(UUID(document_id))
     except Exception as exc:  # noqa: BLE001 - статус ошибки уже записан в документе

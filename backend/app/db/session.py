@@ -21,6 +21,9 @@ _session_factory: async_sessionmaker[AsyncSession] | None = None
 
 T = TypeVar("T")
 
+#: Сколько ждём завершения уже начатой операции при отмене хода.
+DRAIN_TIMEOUT_SECONDS = 10.0
+
 
 def init_engine(settings: Settings) -> AsyncEngine:
     """Создаёт движок один раз на процесс."""
@@ -88,9 +91,20 @@ class SessionGuard:
         return self._session
 
     async def run(self, operation: Callable[[AsyncSession], Awaitable[T]]) -> T:
-        """Выполняет операцию с сессией под блокировкой и без прерывания."""
+        """Выполняет операцию с сессией под блокировкой и без прерывания.
+
+        При отмене хода блокировка удерживается, пока начатая операция не
+        закончится. Иначе `shield` дал бы худший из миров: ожидающий отпустил
+        бы блокировку, а сама операция продолжила бы работать в сессии — ровно
+        та гонка, ради предотвращения которой guard и существует.
+        """
         async with self._lock:
-            return await asyncio.shield(asyncio.ensure_future(operation(self._session)))
+            task = asyncio.ensure_future(operation(self._session))
+            try:
+                return await asyncio.shield(task)
+            except asyncio.CancelledError:
+                await asyncio.wait({task}, timeout=DRAIN_TIMEOUT_SECONDS)
+                raise
 
     async def flush(self) -> None:
         await self.run(lambda session: session.flush())

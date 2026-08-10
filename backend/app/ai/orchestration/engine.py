@@ -744,11 +744,12 @@ class ConversationEngine:
                     self._business_context_for(context),
                     self._run_memory,
                 )
-            except (BudgetExceeded, BudgetExhausted, TurnCancelled):
-                await self._finish_step(step, StepStatus.failed, "Работа остановлена")
-                await self._emit_delegation_finished(
-                    step_key, definition, "failed", "Работа остановлена", started
-                )
+            except (BudgetExceeded, BudgetExhausted, TurnCancelled, asyncio.CancelledError):
+                # Снятие задачи — тоже исход, и шаг обязан его отразить: иначе
+                # запись останется «выполняется» навсегда, а в пайплайне хода
+                # агент будет вечно крутиться. Закрытие делается по мере
+                # возможности: прерванной корутине могут не дать доработать.
+                await self._close_interrupted_step(step, step_key, definition, started)
                 raise
             except Exception as exc:  # noqa: BLE001 - падение агента не рушит ход
                 log.warning("delegation_failed", agent=request.agent_key, error=str(exc))
@@ -794,6 +795,18 @@ class ConversationEngine:
                 summary=outcome.summary,
                 content=outcome.content,
             )
+
+    async def _close_interrupted_step(
+        self, step: RunStep, step_key: str, definition: Any, started: float
+    ) -> None:
+        """Отмечает прерванный шаг. Сбой самой отметки не должен ничего рушить."""
+        try:
+            await self._finish_step(step, StepStatus.failed, "Работа остановлена")
+            await self._emit_delegation_finished(
+                step_key, definition, "failed", "Работа остановлена", started
+            )
+        except Exception as exc:  # noqa: BLE001 - ход уже останавливается
+            log.warning("interrupted_step_not_closed", step=step_key, error=str(exc))
 
     async def _emit_delegation_finished(
         self, step_key: str, definition: Any, status: str, summary: str, started: float

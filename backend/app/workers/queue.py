@@ -11,6 +11,8 @@ from uuid import UUID
 
 from arq import create_pool
 from arq.connections import ArqRedis, RedisSettings
+from arq.constants import in_progress_key_prefix, job_key_prefix
+from redis.asyncio import Redis
 
 from app.core.config import Settings
 from app.core.logging import get_logger
@@ -48,14 +50,41 @@ async def close_queue() -> None:
         _pool = None
 
 
+def turn_job_id(run_id: UUID) -> str:
+    return f"turn:{run_id}"
+
+
 async def enqueue_turn(run_id: UUID) -> None:
     """Ставит ход Alex в очередь на выполнение.
 
     `_job_id` делает постановку идемпотентной: повторный вызов для того же
     хода не создаст второй задачи.
     """
-    await get_queue().enqueue_job(TURN_TASK, str(run_id), _job_id=f"turn:{run_id}")
+    await get_queue().enqueue_job(TURN_TASK, str(run_id), _job_id=turn_job_id(run_id))
     log.info("turn_enqueued", run_id=str(run_id))
+
+
+async def turn_job_is_known(redis: Redis, run_id: UUID) -> bool:
+    """Помнит ли очередь задачу этого хода.
+
+    Нужно тому, кто решает, не потерян ли ход: пока задача ждёт свободного
+    воркера, признака жизни у неё ещё нет, но ход совершенно точно жив. Без
+    этой проверки очередь под нагрузкой выглядела бы кладбищем — сообщения
+    пользователей закрывались бы как потерянные, так и не начав выполняться.
+
+    arq держит описание задачи, пока она стоит в очереди и пока выполняется,
+    и удаляет его по завершении. Недоступность Redis трактуется как «жив»:
+    закрыть ждущий своей очереди ход хуже, чем подождать следующей уборки.
+    """
+    try:
+        keys = [
+            f"{job_key_prefix}{turn_job_id(run_id)}",
+            f"{in_progress_key_prefix}{turn_job_id(run_id)}",
+        ]
+        return bool(await redis.exists(*keys))
+    except Exception as exc:  # noqa: BLE001 - решение принимается в пользу хода
+        log.warning("turn_job_lookup_failed", run_id=str(run_id), error=str(exc))
+        return True
 
 
 async def enqueue_document_ingestion(document_id: UUID) -> None:

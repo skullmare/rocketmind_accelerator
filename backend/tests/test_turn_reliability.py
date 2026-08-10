@@ -35,6 +35,7 @@ from app.core.config import get_settings
 from app.db.models import MessageStatus, RunStatus
 from app.db.session import SessionGuard
 from app.services.run_recovery import RunRecoveryService
+from app.workers.queue import turn_job_id
 
 
 class _FakeRedis:
@@ -51,6 +52,9 @@ class _FakeRedis:
 
     async def delete(self, key: str) -> None:
         self.values.pop(key, None)
+
+    async def exists(self, *keys: str) -> int:
+        return sum(1 for key in keys if key in self.values)
 
 
 # --- Сессия под параллельной нагрузкой --------------------------------------
@@ -278,6 +282,23 @@ async def test_young_run_is_not_recovered() -> None:
     session, bus = _RecoverySession([]), _RecordingBus()
     assert await make_recovery(redis, session, bus).recover_run(run) is False  # type: ignore[arg-type]
     assert run.status == RunStatus.queued
+
+
+async def test_queued_run_waiting_for_worker_is_not_recovered() -> None:
+    """Ход, ждущий свободного воркера, закрывать нельзя.
+
+    Признака жизни у него ещё нет — воркер к нему не приступал. Под нагрузкой
+    ожидание легко превышает отсрочку, и без проверки очереди уборка молча
+    выбрасывала бы сообщения пользователей.
+    """
+    redis = _FakeRedis()
+    run = _FakeRun(status=RunStatus.queued, age_seconds=600)
+    redis.values[f"arq:job:{turn_job_id(run.id)}"] = "поставлен в очередь"
+
+    session, bus = _RecoverySession([]), _RecordingBus()
+    assert await make_recovery(redis, session, bus).recover_run(run) is False  # type: ignore[arg-type]
+    assert run.status == RunStatus.queued
+    assert bus.events == []
 
 
 async def test_lost_run_is_closed_with_event() -> None:
