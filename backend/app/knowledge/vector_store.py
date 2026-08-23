@@ -8,6 +8,11 @@
 Безопасность: поиск ВСЕГДА ограничен списком `knowledge_base_ids` и проверкой
 принадлежности базы знаний компании (или её глобальностью). Запрос без этих
 ограничений построить невозможно — они обязательные поля `VectorSearchQuery`.
+
+Хранилище работает не с сессией, а с `SessionGuard`. Поиск вызывают агенты,
+работающие параллельно, и одна сессия одновременных запросов не выдерживает.
+Под блокировкой оказываются только обращения к БД: расчёт эмбеддинга — это
+запрос к внешнему сервису, и держать на нём соединение с БД незачем.
 """
 
 from __future__ import annotations
@@ -21,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai.providers.base import EmbeddingProvider
 from app.core.logging import get_logger
 from app.db.models import Document, DocumentChunk, KnowledgeBase
+from app.db.session import SessionGuard
 
 log = get_logger(__name__)
 
@@ -59,8 +65,8 @@ class VectorMatch:
 class VectorStore:
     """Индексация и поиск по фрагментам документов."""
 
-    def __init__(self, session: AsyncSession, embeddings: EmbeddingProvider) -> None:
-        self._session = session
+    def __init__(self, guard: SessionGuard, embeddings: EmbeddingProvider) -> None:
+        self._guard = guard
         self._embeddings = embeddings
 
     async def index_chunks(
@@ -79,19 +85,24 @@ class VectorStore:
 
         from app.knowledge.chunking import estimate_tokens
 
-        for ordinal, (content, vector) in enumerate(zip(contents, vectors, strict=True)):
-            self._session.add(
-                DocumentChunk(
-                    document_id=document.id,
-                    knowledge_base_id=document.knowledge_base_id,
-                    ordinal=ordinal,
-                    content=content,
-                    token_count=estimate_tokens(content),
-                    embedding=vector,
-                    chunk_metadata={"document_title": document.title},
-                )
+        chunks = [
+            DocumentChunk(
+                document_id=document.id,
+                knowledge_base_id=document.knowledge_base_id,
+                ordinal=ordinal,
+                content=content,
+                token_count=estimate_tokens(content),
+                embedding=vector,
+                chunk_metadata={"document_title": document.title},
             )
-        await self._session.flush()
+            for ordinal, (content, vector) in enumerate(zip(contents, vectors, strict=True))
+        ]
+
+        async def persist(session: AsyncSession) -> None:
+            session.add_all(chunks)
+            await session.flush()
+
+        await self._guard.run(persist)
         return len(contents)
 
     async def search(self, query: VectorSearchQuery) -> list[VectorMatch]:
@@ -120,7 +131,7 @@ class VectorStore:
             .order_by(distance)
             .limit(min(query.limit, MAX_SEARCH_LIMIT))
         )
-        rows = await self._session.execute(statement)
+        rows = await self._guard.run(lambda session: session.execute(statement))
 
         return [
             VectorMatch(
@@ -135,17 +146,15 @@ class VectorStore:
 
     async def _filter_allowed_bases(self, requested: list[UUID], company_id: UUID) -> list[UUID]:
         """Оставляет только базы знаний компании и глобальные базы платформы."""
-        rows = await self._session.execute(
-            select(KnowledgeBase.id).where(
-                KnowledgeBase.id.in_(requested),
-                KnowledgeBase.is_active.is_(True),
-                (KnowledgeBase.company_id == company_id) | (KnowledgeBase.company_id.is_(None)),
-            )
+        statement = select(KnowledgeBase.id).where(
+            KnowledgeBase.id.in_(requested),
+            KnowledgeBase.is_active.is_(True),
+            (KnowledgeBase.company_id == company_id) | (KnowledgeBase.company_id.is_(None)),
         )
+        rows = await self._guard.run(lambda session: session.execute(statement))
         return list(rows.scalars())
 
     async def delete_document_chunks(self, document_id: UUID) -> None:
         """Удаляет все фрагменты документа (при переиндексации или удалении)."""
-        await self._session.execute(
-            delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
-        )
+        statement = delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        await self._guard.run(lambda session: session.execute(statement))

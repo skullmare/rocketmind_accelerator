@@ -11,7 +11,7 @@ Linux · Docker Compose · PostgreSQL 16 + pgvector · Redis 7 · nginx
 | `postgres` | `pgvector/pgvector:pg16` | Данные и векторный индекс | 5432 (внутр.) |
 | `redis` | `redis:7-alpine` | Очередь, pub/sub для SSE, лимиты | 6379 (внутр.) |
 | `api` | `./backend` | FastAPI | 8000 |
-| `worker` | `./backend` | arq: ходы Alex, индексация документов | — |
+| `worker` | `./backend` | arq: ходы Alex, индексация документов, уборка потерянных ходов | — |
 | `frontend` | `./frontend` | Next.js | 3000 |
 | `minio` | `minio/minio` | Локальное S3 (**только разработка**) | 9000 / 9001 |
 | `nginx` | `nginx:1.27-alpine` | TLS, маршрутизация, SSE (только prod) | 80/443 |
@@ -399,9 +399,13 @@ gunzip -c backups/raccel-20260808-120000.sql.gz | \
 | `circuit_breaker_opened` | Провайдер недоступен, вызовы отклоняются |
 | `rate_limit_unavailable` | Redis недоступен, лимиты временно не применяются |
 | `agent_output_leak_blocked` | Сработала защита от утечки в ответе агента |
+| `turn_hard_cancelled` | Ход не остановился сам и был снят принудительно |
+| `run_recovered` / `lost_runs_recovered` | Закрыт ход, оставшийся без исполнителя |
 
 На что настроить оповещения: доля `turn_failed` за час, открытие circuit
-breaker, приближение месячных расходов к бюджету, `503` на `/health/ready`.
+breaker, приближение месячных расходов к бюджету, `503` на `/health/ready`,
+любое появление `lost_runs_recovered` (это всегда потерянная работа
+пользователя).
 
 ---
 
@@ -429,8 +433,10 @@ docker compose exec api alembic downgrade -1
 
 | Симптом | Причина | Решение |
 |---|---|---|
-| Ход висит в `queued` | Воркер не запущен | `docker compose ps worker`, `logs worker` |
+| Ход висит в `queued` | Воркер не запущен | `docker compose ps worker`, `logs worker`. Ход закроется сам: уборка потерянных ходов идёт раз в минуту (`lost_runs_recovered` в логах воркера) |
+| В чате вечно «Alex думает» | Воркер умер посреди хода | Ход закрывается уборкой не позже трёх минут; кнопка «Остановить» закрывает его сразу. В логах — `run_recovered` |
 | Нет событий в чате | Буферизация SSE на прокси | Проверить `proxy_buffering off` |
+| Этапы работы Alex видны не всегда, ответ появляется после перезагрузки | В потоке нет `run_started` и `message_started` (поток начинается с `seq 3`): события уходили в Redis до коммита | Обновиться; проверить по `sse_stream_closed` в логах api — `events_sent` и `reason` |
 | `502` на запросах к модели | Нет `ROUTERAI_API_KEY` или открыт circuit breaker | Проверить ключ и логи `circuit_breaker_opened` |
 | Не приходят коды входа | `EMAIL_BACKEND=console` | Переключить на `smtp` и задать `SMTP_*` |
 | Документы не индексируются | Воркер не работает или неподдерживаемый формат | Статус документа в админ-панели, `logs worker` |
@@ -440,10 +446,12 @@ docker compose exec api alembic downgrade -1
 | Расходы не сходятся со счётом RouterAI | Стоимость считается по прайс-листу каталога, провайдер её в ответе не возвращает | Обновить цены в `/admin/models`; сверить расход в кабинете RouterAI |
 | В production браузер стучится на `localhost:8000` | Образ frontend собран без `NEXT_PUBLIC_API_URL` | Задать переменную в `.env.production` и пересобрать: `make prod-up` |
 | nginx не стартует: `cannot load certificate` | Сертификата ещё нет | `make prod-cert EMAIL=…` до `make prod-up` |
+| Весь сайт отвечает `502` сразу после пересборки | nginx запомнил адреса api и frontend при чтении конфигурации, а контейнеры пересоздались с новыми | `make prod-up` перечитывает её сам; вручную — `exec nginx nginx -s reload` |
 | `Permission denied (publickey)` при `git clone`/`git pull` | Репозиторий приватный, deploy key не заведён или git берёт другой ключ | Проверить `ssh -T git@github.com` и `IdentityFile` в `~/.ssh/config` |
 | Certbot: `Timeout during connect` | DNS не указывает на сервер или порт 80 закрыт | `dig +short <домен>`, проверить фаервол Timeweb |
 | Файл не скачивается локально | Не задан `S3_PUBLIC_ENDPOINT_URL` | Должен быть `http://localhost:9000` |
 | `NoSuchBucket` при загрузке | Бакет не создан | `docker compose up minio-init` |
+| `502` при загрузке любого файла, `s3_code: SignatureDoesNotMatch`, а `put_object` без метаданных проходит | Подчёркивание в имени метаданных: заголовок `x-amz-meta-company_id` шлюз нормализует, подпись не сходится | Обновиться — имена приводятся к дефисам (`_header_safe_metadata`) |
 | `502` при загрузке файла с русским именем, а `put_object` из контейнера проходит | Кириллица и пробелы в ключе объекта: хранилище кодирует путь в подписи иначе, чем клиент | Обновиться — ключ приводится к ASCII (`object_key_slug`); имя файла остаётся в БД |
 | `worker` вечно `unhealthy`, задачи при этом выполняются | Проверка из общего с API образа опрашивала HTTP-порт, которого у arq нет | Обновиться: живость воркера проверяется по его отметке в Redis |
 | `ENOMEM: not enough memory, scandir` во frontend | Контейнеру не хватило памяти на обход дерева маршрутов | Дать Docker больше памяти (нужно ~4 ГБ на всё окружение); проверить, что `WATCHPACK_POLLING=false`, и при необходимости снизить `FRONTEND_NODE_OPTIONS` |

@@ -93,9 +93,17 @@ def _register_middleware(app: FastAPI, settings: Settings) -> None:
 
         duration_ms = int((time.monotonic() - started) * 1000)
         response.headers[REQUEST_ID_HEADER] = request_id
-        # Потоковые ответы логируем отдельно: их длительность — это время
-        # жизни подписки, а не время обработки запроса.
-        if response.media_type != "text/event-stream":
+        # Потоковые ответы логирует сам поток (`sse_stream_closed`): здесь
+        # `call_next` возвращается на заголовках, и длительность означала бы
+        # время до первого байта, а не время жизни подписки.
+        #
+        # Тип берётся из заголовка, а не из `response.media_type`: наружу от
+        # `BaseHTTPMiddleware` приходит его собственный `_StreamingResponse`,
+        # который заголовки переносит, а `media_type` оставляет пустым. Из-за
+        # этого проверка молча не срабатывала, и SSE-запросы попадали в лог
+        # как обычные — с длительностью в десятки миллисекунд при подписке
+        # на десятки секунд.
+        if not response.headers.get("content-type", "").startswith("text/event-stream"):
             log.info("request_completed", status=response.status_code, duration_ms=duration_ms)
         clear_log_context()
         return response

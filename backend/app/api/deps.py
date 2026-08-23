@@ -38,6 +38,7 @@ from app.services.email_service import EmailService, create_email_backend
 from app.services.file_service import FileService
 from app.services.project_service import ProjectService
 from app.services.role_service import RoleService
+from app.services.run_recovery import RunRecoveryService
 from app.services.user_admin_service import UserAdminService
 from app.storage.s3 import S3Storage
 
@@ -134,10 +135,19 @@ def get_project_service(session: DBDep) -> ProjectService:
     return ProjectService(session)
 
 
+def get_run_recovery(session: DBDep, redis: RedisDep) -> RunRecoveryService:
+    return RunRecoveryService(session, redis)
+
+
+RunRecoveryDep = Annotated[RunRecoveryService, Depends(get_run_recovery)]
+
+
 def get_conversation_service(
-    session: DBDep, usage: Annotated[UsageService, Depends(get_usage_service)]
+    session: DBDep,
+    usage: Annotated[UsageService, Depends(get_usage_service)],
+    recovery: RunRecoveryDep,
 ) -> ConversationService:
-    return ConversationService(session, usage)
+    return ConversationService(session, usage, recovery)
 
 
 def get_file_service(session: DBDep, storage: StorageDep, settings: SettingsDep) -> FileService:

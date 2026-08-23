@@ -2,6 +2,10 @@
 
 Агенты не должны знать про сессии БД, seq и Redis — им нужен объект,
 у которого есть методы «начал», «прогресс», «закончил».
+
+Публикация идёт через `SessionGuard`, а не напрямую в сессию: события
+приходят из параллельно работающих агентов, а одна сессия не выдерживает
+одновременных операций (см. `app/db/session.py`).
 """
 
 from __future__ import annotations
@@ -9,18 +13,17 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.ai.events.bus import EventBus
 from app.ai.events.types import EventType
+from app.db.session import SessionGuard
 
 
 class RunEventPublisher:
     """Публикатор событий, привязанный к конкретному запуску."""
 
-    def __init__(self, bus: EventBus, session: AsyncSession, run_id: UUID) -> None:
+    def __init__(self, bus: EventBus, guard: SessionGuard, run_id: UUID) -> None:
         self._bus = bus
-        self._session = session
+        self._guard = guard
         self._run_id = run_id
 
     async def emit(
@@ -31,13 +34,15 @@ class RunEventPublisher:
         step_key: str | None = None,
         agent_key: str | None = None,
     ) -> None:
-        await self._bus.publish(
-            self._session,
-            run_id=self._run_id,
-            event_type=event_type,
-            payload=payload,
-            step_key=step_key,
-            agent_key=agent_key,
+        await self._guard.run(
+            lambda session: self._bus.publish(
+                session,
+                run_id=self._run_id,
+                event_type=event_type,
+                payload=payload,
+                step_key=step_key,
+                agent_key=agent_key,
+            )
         )
 
     # --- Короткие обёртки под частые события --------------------------------

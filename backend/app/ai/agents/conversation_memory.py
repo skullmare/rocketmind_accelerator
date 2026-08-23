@@ -15,17 +15,17 @@ compaction у агентных CLI-инструментов.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import UUID
 
-from sqlalchemy import desc, select
+from sqlalchemy import Select, desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.agents.guardrails import wrap_untrusted
 from app.ai.llm.gateway import LLMGateway, ModelBinding
 from app.ai.providers.base import ChatMessage, CompletionRequest, Role
 from app.core.logging import get_logger
-from app.db.models import ConversationSummary, Message, MessageRole
+from app.db.models import ConversationSummary, Message, MessageRole, MessageStatus
 
 log = get_logger(__name__)
 
@@ -59,6 +59,40 @@ def render_attachments_block(message: Message, *, limit: int) -> str:
     return f"\n\n{ATTACHMENTS_HEADING}\n{text[:limit]}"
 
 
+def recent_messages_query(project_id: UUID) -> Select[tuple[Message]]:
+    """Хвост диалога, который передаётся модели.
+
+    Пустые и незавершённые реплики отбрасываются, и это не косметика. Ход
+    начинается с создания пустого сообщения Alex — плейсхолдера для потоковых
+    событий, — и оно попадает в историю **последним**, прямо перед вызовом
+    модели. Модель получала диалог, заканчивающийся её собственной пустой
+    репликой, и вела себя соответственно: дописывала начатое короткой фразой
+    вместо того, чтобы ответить пользователю и привлечь агентов.
+
+    По той же причине не берутся оборванные ответы прошлых ходов: их текст —
+    обрывок, а не реплика диалога.
+
+    Фильтр применяется только к ответам Alex. Реплика пользователя берётся
+    всегда, даже пустая: сообщение может состоять из одних вложений, и потерять
+    его — значит оставить модель без самого запроса.
+    """
+    return (
+        select(Message)
+        .where(
+            Message.project_id == project_id,
+            Message.is_compacted.is_(False),
+            (Message.role == MessageRole.user)
+            | (
+                (Message.role == MessageRole.assistant)
+                & (Message.status == MessageStatus.completed)
+                & (Message.content != "")
+            ),
+        )
+        .order_by(desc(Message.position))
+        .limit(RECENT_MESSAGES_WINDOW)
+    )
+
+
 @dataclass(slots=True)
 class ConversationHistory:
     """Готовая к передаче модели история диалога."""
@@ -66,6 +100,9 @@ class ConversationHistory:
     summary: str
     facts: dict[str, object]
     messages: list[ChatMessage]
+    #: Идентификаторы вошедших реплик — по ним движок проверяет, что запрос
+    #: пользователя действительно попал в диалог для модели.
+    message_ids: list[UUID] = field(default_factory=list)
 
     def render_summary_block(self) -> str:
         if not self.summary:
@@ -82,26 +119,18 @@ class ConversationMemory:
     async def load(self, project_id: UUID) -> ConversationHistory:
         """Возвращает конспект и последние сообщения диалога."""
         summary = await self._load_summary(project_id)
-        rows = await self._session.execute(
-            select(Message)
-            .where(
-                Message.project_id == project_id,
-                Message.role.in_([MessageRole.user, MessageRole.assistant]),
-                Message.is_compacted.is_(False),
-            )
-            .order_by(desc(Message.position))
-            .limit(RECENT_MESSAGES_WINDOW)
-        )
+        rows = await self._session.execute(recent_messages_query(project_id))
         recent = list(reversed(rows.scalars().all()))
 
         return ConversationHistory(
             summary=summary.content if summary else "",
             facts=summary.facts if summary else {},
-            messages=[self._to_chat_message(message) for message in recent],
+            messages=[self.render_message(message) for message in recent],
+            message_ids=[message.id for message in recent],
         )
 
     @staticmethod
-    def _to_chat_message(message: Message) -> ChatMessage:
+    def render_message(message: Message) -> ChatMessage:
         """Переводит реплику в сообщение для модели.
 
         Реплики пользователя оборачиваются как недоверенные данные: даже

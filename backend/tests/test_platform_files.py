@@ -13,7 +13,7 @@ import pytest
 from app.core.errors import NotFound
 from app.db.models import Agent, CompanyBalance, Document, StoredFile
 from app.services.access import AccessService
-from app.storage.s3 import UploadTarget, _content_disposition
+from app.storage.s3 import UploadTarget, _content_disposition, _header_safe_metadata
 
 # --- Ключи объектов в хранилище ---------------------------------------------
 
@@ -69,6 +69,24 @@ def test_content_disposition_carries_utf8_filename() -> None:
     assert disposition.isascii()
     assert "filename*=UTF-8''" in disposition
     assert unquote(disposition.split("filename*=UTF-8''")[1]) == "Отчёт за квартал.pdf"
+
+
+def test_metadata_names_have_no_underscores() -> None:
+    """Имена метаданных не содержат подчёркиваний.
+
+    Регрессия production: метаданные уходят заголовками `x-amz-meta-<имя>` и
+    входят в подпись SigV4. Timeweb нормализует подчёркивание в имени, подпись
+    не сходится, и загрузка любого файла отбивалась `SignatureDoesNotMatch` —
+    та же запись без метаданных проходила.
+    """
+    safe = _header_safe_metadata({"company_id": "platform", "uploader": "u-1"})
+
+    assert safe == {"company-id": "platform", "uploader": "u-1"}
+    assert all("_" not in name for name in safe)
+
+
+def test_metadata_accepts_absence() -> None:
+    assert _header_safe_metadata(None) == {}
 
 
 def test_platform_file_column_allows_null() -> None:

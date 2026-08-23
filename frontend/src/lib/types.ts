@@ -344,7 +344,11 @@ export type RunEventType =
   | "artifact_ready"
   | "budget_warning"
   | "error"
-  | "heartbeat";
+  | "heartbeat"
+  // Служебные кадры самого потока, а не события хода: подтверждение
+  // подписки (несёт статус хода) и сообщение о штатном закрытии.
+  | "connected"
+  | "stream_closed";
 
 export interface RunEvent {
   seq: number;

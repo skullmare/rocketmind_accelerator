@@ -15,7 +15,7 @@
     структурированный ответ → StepOutcome
 
 Предохранители: лимит итераций, лимит вызовов инструмента, таймаут агента,
-бюджет запуска (проверяется шлюзом LLM).
+бюджет запуска (проверяется шлюзом LLM) и остановка хода (`TurnControl`).
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ import asyncio
 import json
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 from app.ai.agents.context import BusinessContext, RunMemory, StepOutcome
 from app.ai.agents.guardrails import UNTRUSTED_CONTRACT, scan_agent_output, wrap_untrusted
@@ -32,7 +32,7 @@ from app.ai.events.publisher import RunEventPublisher
 from app.ai.events.types import EventType
 from app.ai.llm.gateway import LLMGateway, ModelBinding
 from app.ai.providers.base import ChatMessage, CompletionRequest, Role, ToolCall
-from app.ai.tools.base import BaseTool, ToolContext
+from app.ai.tools.base import BaseTool, ToolContext, ToolResult
 from app.core.errors import ExternalServiceError
 from app.core.logging import get_logger
 
@@ -84,6 +84,24 @@ RESPONSE_CONTRACT = """ФОРМАТ ОТВЕТА
 Не включай в ответ свои рассуждения о том, как ты пришёл к выводам."""
 
 
+class StopCheck(Protocol):
+    """Минимум, который рантайму нужен от наблюдателя за ходом.
+
+    Агент не должен знать про Redis, кнопку «Остановить» и дедлайны — ему
+    достаточно вопроса «работу ещё ждут?». Благодаря этому рантайм остаётся
+    тестируемым без инфраструктуры.
+    """
+
+    def raise_if_stopped(self) -> None: ...
+
+
+class _NeverStops:
+    """Заглушка на случай запуска агента вне хода (тесты, служебные вызовы)."""
+
+    def raise_if_stopped(self) -> None:
+        return
+
+
 class AgentRuntime:
     """Исполняет одного агента: диалог с моделью и вызовы инструментов."""
 
@@ -95,6 +113,7 @@ class AgentRuntime:
         tools: dict[str, BaseTool],
         tool_context: ToolContext,
         tool_call_limits: dict[str, int],
+        control: StopCheck | None = None,
     ) -> None:
         self._gateway = gateway
         self._publisher = publisher
@@ -102,6 +121,7 @@ class AgentRuntime:
         self._tool_context = tool_context
         self._tool_call_limits = tool_call_limits
         self._tool_call_counts: dict[str, int] = {}
+        self._control: StopCheck = control or _NeverStops()
 
     async def run(
         self,
@@ -133,6 +153,9 @@ class AgentRuntime:
         tool_calls_made = 0
 
         for iteration in range(1, definition.max_tool_iterations + 1):
+            # Остановка хода прерывает агента между шагами: продолжать работу,
+            # результат которой уже никто не ждёт, значит жечь бюджет впустую.
+            self._control.raise_if_stopped()
             result = await self._gateway.complete(
                 CompletionRequest(
                     model=definition.binding.model_key,
@@ -155,9 +178,12 @@ class AgentRuntime:
                 )
             )
             for call in result.tool_calls:
+                # Каждый вызов получает ответ, даже если ход остановлен: без
+                # ответа на `tool_call` диалог с моделью становится невалидным.
                 tool_message = await self._execute_tool(definition, task, call)
                 messages.append(tool_message)
                 tool_calls_made += 1
+            self._control.raise_if_stopped()
 
             await self._publisher.progress(
                 task.step_key,
@@ -260,16 +286,15 @@ class AgentRuntime:
 
         started = time.monotonic()
         timeout = float(tool.config.get("timeout_seconds", 60))
+        result: ToolResult | None = None
         try:
             result = await asyncio.wait_for(
                 tool.execute(call.arguments, self._tool_context), timeout=timeout
             )
         except TimeoutError:
-            result = None
             summary, status = "Инструмент не ответил вовремя", "timeout"
         except Exception as exc:  # noqa: BLE001 - сбой инструмента не роняет агента
             log.warning("tool_execution_failed", tool=call.name, error=str(exc))
-            result = None
             summary, status = "Ошибка выполнения инструмента", "failed"
         else:
             summary = result.summary
@@ -310,9 +335,14 @@ class AgentRuntime:
     def _build_outcome(self, definition: AgentDefinition, task: AgentTask, raw: str) -> StepOutcome:
         """Разбирает ответ агента и очищает его перед публикацией."""
         parsed = parse_json_response(raw)
-        content, findings = scan_agent_output(str(parsed.get("content") or raw))
+        content, findings = scan_agent_output(str(parsed.get("content") or raw).strip())
         if findings:
             log.warning("agent_output_leak_blocked", agent=definition.key, rules=findings)
+        if not content:
+            # Пустой результат должен читаться как пустой: Alex обязан увидеть,
+            # что материала нет, и не выдавать за вывод собственную догадку.
+            log.warning("agent_returned_empty", agent=definition.key, step=task.step_key)
+            content = "Агент не вернул содержательного результата."
 
         summary = str(parsed.get("summary") or "").strip()[:MAX_SUMMARY_CHARS]
         if not summary:
